@@ -511,7 +511,8 @@ Set list = jvm.New("com.example.Thing")   ' starts the JVM as the file says
 ```
 
 * `jvm.dll`: the client's `JvmPath` if it set one, else the file's (`JvmPath`, or `JavaHome`
-  plus `bin\server\jvm.dll`), else `JAVA_HOME`'s.
+  plus `bin\server\jvm.dll`), else `JAVA_HOME`'s, else the newest JDK 17 or later registered for
+  the process's bitness (see [Runtime notes](#runtime-notes)).
 * Class path: `Start`'s class path first, then the file's `[ClassPath]`, then (for a server made
   from Maven artifacts) the jars in `lib` next to the DLL.
 * Options: the file's first, then `Start`'s, so a client's option wins where the JVM takes the
@@ -637,6 +638,13 @@ Every generated server, made from artifacts or not, also reads its
 
 ## Runtime notes
 
+* **Finding the JVM**: `JavaStartVM('', ...)` uses `JAVA_HOME`. On Windows without `JAVA_HOME`,
+  it takes the newest JDK or JRE 17 or later from the registry. It searches HKCU, then HKLM:
+  Oracle's `JavaSoft\JDK` and `\JRE` (their `CurrentVersion` first), Eclipse Adoptium (Temurin)
+  `JDK` and `JRE`, Microsoft's `JDK`, and Azul Zulu. Only installations whose
+  `bin\server\jvm.dll` exists and has the program's bitness count; a 32-bit program sees the
+  32-bit registry view. `JavaRegistryJvmPath` returns what it would pick. JDKs that were only
+  unzipped are not registered: use `JAVA_HOME`, a path, or a COM server's settings file.
 * **FPU exceptions**: the JVM requires masked floating point exceptions. `JavaStartVM` masks
   them on every thread that calls Java (pass `MaskFPUExceptions = False` to opt out). As a
   result, Pascal code on those threads gets `Inf`/`NaN` instead of `EDivByZero` etc.
@@ -685,9 +693,9 @@ either, so untick it while you're hunting one.
   [settings file](#server-settings-file), with `JAVA_HOME` removed: late bound without `Start`,
   and early bound with `Start('', options)` (11 tests each).
 * Tested with **Delphi 11** (dcc64) on Windows x64 and **JDK 25**: the same tests pass, with
-  `-Xcheck:jni`, in both layouts, plus 2 Windows-only JVM checks (77): a missing `jvm.dll` and
-  one of the wrong bitness give clear errors. Run them with `mvn verify -Ddcc.executable=dcc64`
-  (profile `delphi-tests`).
+  `-Xcheck:jni`, in both layouts, plus 4 Windows-only JVM checks (79): a missing `jvm.dll` and
+  one of the wrong bitness give clear errors, and the registry lookup picks the right JDK from a
+  fake registry tree. Run them with `mvn verify -Ddcc.executable=dcc64` (profile `delphi-tests`).
   That profile also runs `TestCom` (65 tests of the COM late binding) and `TestComEarly` (65
   tests of the generated early binding, in both layouts), under `-Xcheck:jni`.
   **32-bit** (dcc32, a 32-bit Temurin 17 JRE): add
@@ -705,7 +713,7 @@ either, so untick it while you're hunting one.
   terminal: a process of a packaged (MSIX) app has its own copy of `HKCU`, so Office, which COM
   starts outside that package, doesn't see the registration.
   **FPC 3.2.4** on Windows x64 (`-Dfpc.executable=<path to fpc.exe>`) compiles both layouts with
-  `-Sew` and passes the same 77 tests; FPC for 32-bit Windows (i386-win32) has not been tested.
+  `-Sew` and passes the same 79 tests; FPC for 32-bit Windows (i386-win32) has not been tested.
 * Callbacks can implement Java **interfaces** only, not abstract classes
   (`java.lang.reflect.Proxy` cannot extend classes).
 * A callback call (about 335 ns) goes through `Proxy` plus boxing. Generating a dedicated Java

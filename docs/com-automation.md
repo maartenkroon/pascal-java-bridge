@@ -341,7 +341,21 @@ this process is 32-bit (x86): it needs a 32-bit JVM, from JDK 17 to 23 (JDK 24 a
 32-bit Windows version)". A missing file gives "No JVM at ...". Through COM, a client such as
 32-bit Excel gets these as the error text. `TestBindings` checks both on Windows with a missing
 path and a fake `jvm.dll` of the other bitness (just the header bytes). That runs as 64-bit (FPC,
-dcc64) and as 32-bit (dcc32). Still open from 3a: the registry as a last JVM lookup.
+dcc64) and as 32-bit (dcc32).
+
+**Progress (2026-11-28): the registry lookup.** It is in the runtime, like the bitness check. On
+Windows without `JAVA_HOME`, `JavaStartVM('', ...)` takes the jvm.dll from `JavaRegistryJvmPath`.
+That searches HKCU, then HKLM:
+- Oracle's `JavaSoft\JDK` / `\JRE` (`CurrentVersion` preferred);
+- Eclipse Adoptium `JDK` / `JRE` and Microsoft `JDK` (`<version>\hotspot\MSI`, value `Path`);
+- Azul Zulu (`InstallationPath`).
+
+It picks the newest version 17 or later whose `bin\server\jvm.dll` exists and has the process's
+bitness. The 32-bit registry view does the rest for 32-bit hosts. So the COM servers' full order
+is: the client's `JvmPath`, the settings file, `JAVA_HOME`, the registry. Tested in `TestBindings`
+with a fake tree under `HKCU\SOFTWARE\PascalJavaBridgeTest`: an entry too old, one missing, one of
+the wrong bitness, the newest usable one, and the JavaSoft `CurrentVersion`. It runs as 64-bit and
+32-bit. Item 3a is now done.
 
 Found on the way: with two or more extra interfaces (see "All wrapped interfaces"), an Auto class
 got field, getter, field, getter, and Delphi rejects a field after a method (E2169). The fields now
@@ -425,7 +439,8 @@ VBA's `WithEvents` needs connection points: a source interface in the type libra
 
 ### Suggested order
 
-3a first: it is small and removes the most likely first failure for Office users. Then 3b and
+3a first: it is small and removes the most likely first failure for Office users (done,
+2026-11-28: settings file, lib folder, registry lookup, bitness check). Then 3b and
 the Date/Decimal/byte/2-D array mappings of 3c, which are what VBA code needs most. Then 3d if
 32-bit Office with a current JDK, or isolation, is a requirement. 3e only on demand. 3f items
 whenever the files are touched anyway.

@@ -470,35 +470,106 @@ begin
   end;
 end;
 
-procedure TestJvmChecks;
+{ A fake DLL: only the PE header bytes the check reads, with machine type M. }
+procedure WriteFakeDll(const Path: string; M: Word);
 var
   F: file of Byte;
   B: array[0..$47] of Byte;
-  Fake: string;
-  Wrong: Word;
-  Msg: string;
 begin
-  WriteLn('JVM checks');
-  Msg := StartError(ExtractFilePath(ParamStr(0)) + 'no-such-jvm.dll');
-  Check(Pos('No JVM at', Msg) > 0, 'missing jvm.dll: ' + Msg);
-  {$IF defined(CPU64) or defined(CPU64BITS)}
-  Wrong := $014C;
-  {$ELSE}
-  Wrong := $8664;
-  {$IFEND}
   FillChar(B, SizeOf(B), 0);
   B[0] := Ord('M');
   B[1] := Ord('Z');
   B[$3C] := $40;                         { e_lfanew }
   B[$40] := Ord('P');
   B[$41] := Ord('E');
-  B[$44] := Lo(Wrong);
-  B[$45] := Hi(Wrong);
-  Fake := ExtractFilePath(ParamStr(0)) + 'fake-jvm.dll';
-  AssignFile(F, Fake);
+  B[$44] := Lo(M);
+  B[$45] := Hi(M);
+  AssignFile(F, Path);
   Rewrite(F);
   BlockWrite(F, B, SizeOf(B));
   CloseFile(F);
+end;
+
+function WrongMachine: Word;
+begin
+  {$IF defined(CPU64) or defined(CPU64BITS)}
+  Result := $014C;
+  {$ELSE}
+  Result := $8664;
+  {$IFEND}
+end;
+
+{ A fake registry tree for JavaRegistryJvmPath, under HKCU\SOFTWARE\PascalJavaBridgeTest }
+const
+  TEST_KEY = 'SOFTWARE\PascalJavaBridgeTest';
+
+function RegCreateKeyExW(Key: NativeUInt; SubKey: PWideChar; Reserved: Cardinal; Cls: PWideChar;
+  Options, Desired: Cardinal; Security: Pointer; out Res: NativeUInt; Disposition: Pointer): LongInt;
+  stdcall; external 'advapi32.dll';
+function RegSetValueExW(Key: NativeUInt; Name: PWideChar; Reserved, ValType: Cardinal; Data: Pointer;
+  DataLen: Cardinal): LongInt; stdcall; external 'advapi32.dll';
+function RegCloseKey(Key: NativeUInt): LongInt; stdcall; external 'advapi32.dll';
+function RegDeleteTreeW(Key: NativeUInt; SubKey: PWideChar): LongInt; stdcall; external 'advapi32.dll';
+
+procedure RegPut(const Path, Name, Value: string);
+var
+  K: NativeUInt;
+  P, N, V: UnicodeString;
+begin
+  P := UnicodeString(TEST_KEY + '\' + Path);
+  N := UnicodeString(Name);
+  V := UnicodeString(Value);
+  if RegCreateKeyExW($80000001, PWideChar(P), 0, nil, 0, $20006 { KEY_WRITE }, nil, K, nil) = 0 then
+  begin
+    RegSetValueExW(K, PWideChar(N), 0, 1 { REG_SZ }, PWideChar(V), (Length(V) + 1) * 2);
+    RegCloseKey(K);
+  end;
+end;
+
+procedure TestRegistryLookup;
+var
+  Home, FakeHome, Found: string;
+begin
+  Home := ExcludeTrailingPathDelimiter(GetEnvironmentVariable('JAVA_HOME'));
+  FakeHome := ExtractFilePath(ParamStr(0)) + 'fake-jdk';
+  ForceDirectories(FakeHome + '\bin\server');
+  WriteFakeDll(FakeHome + '\bin\server\jvm.dll', WrongMachine);
+  RegDeleteTreeW($80000001, TEST_KEY);
+  try
+    { too old (and the preferred one), missing, wrong bitness; then two usable ones:
+      different spellings of the same JDK, to see which one wins }
+    RegPut('JavaSoft\JDK', 'CurrentVersion', '11.0.1');
+    RegPut('JavaSoft\JDK\11.0.1', 'JavaHome', Home);
+    RegPut('Eclipse Adoptium\JDK\21.0.1.12\hotspot\MSI', 'Path', Home + '\no-such-folder');
+    RegPut('Eclipse Adoptium\JRE\30.0.0.1\hotspot\MSI', 'Path', FakeHome);
+    RegPut('Microsoft\JDK\22.0.0.1\hotspot\MSI', 'Path', Home + '\.');
+    RegPut('Azul Systems\Zulu\zulu-18', 'InstallationPath', Home + '\.\.');
+    Found := JavaRegistryJvmPath(TEST_KEY + '\');
+    Check(SameText(Found, Home + '\.\bin\server\jvm.dll'),
+      'registry: the newest usable JDK (too old, missing and wrong-bitness ones skipped): ' + Found);
+    RegPut('JavaSoft\JDK', 'CurrentVersion', '25.0.2');
+    RegPut('JavaSoft\JDK\25.0.2', 'JavaHome', Home);
+    Found := JavaRegistryJvmPath(TEST_KEY + '\');
+    Check(SameText(Found, Home + '\bin\server\jvm.dll'), 'registry: JavaSoft''s CurrentVersion first: ' + Found);
+  finally
+    RegDeleteTreeW($80000001, TEST_KEY);
+    DeleteFile(FakeHome + '\bin\server\jvm.dll');
+    RemoveDir(FakeHome + '\bin\server');
+    RemoveDir(FakeHome + '\bin');
+    RemoveDir(FakeHome);
+  end;
+end;
+
+procedure TestJvmChecks;
+var
+  Fake: string;
+  Msg: string;
+begin
+  WriteLn('JVM checks');
+  Msg := StartError(ExtractFilePath(ParamStr(0)) + 'no-such-jvm.dll');
+  Check(Pos('No JVM at', Msg) > 0, 'missing jvm.dll: ' + Msg);
+  Fake := ExtractFilePath(ParamStr(0)) + 'fake-jvm.dll';
+  WriteFakeDll(Fake, WrongMachine);
   Msg := StartError(Fake);
   DeleteFile(Fake);
   {$IF defined(CPU64) or defined(CPU64BITS)}
@@ -508,6 +579,7 @@ begin
   Check((Pos('is a 64-bit (x64) JVM, but this process is 32-bit (x86)', Msg) > 0)
     and (Pos('JDK 17 to 23', Msg) > 0), 'wrong bitness: ' + Msg);
   {$IFEND}
+  TestRegistryLookup;
 end;
 {$ENDIF}
 

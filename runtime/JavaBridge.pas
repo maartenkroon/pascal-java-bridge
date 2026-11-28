@@ -153,12 +153,25 @@ type
 
 { Loads libjvm and creates a JVM in this process.
   LibJvmPath: full path of libjvm.so / jvm.dll; if empty, it is derived from
-  the JAVA_HOME environment variable.
+  the JAVA_HOME environment variable, and on Windows without JAVA_HOME from the
+  registry (JavaRegistryJvmPath).
   Options: JVM options, e.g. '-Djava.class.path=...', '-Xmx512m'.
   MaskFPUExceptions: the JVM requires floating point exceptions to be masked.
   When True (recommended) this is done for every thread that calls into Java. }
 procedure JavaStartVM(const LibJvmPath: string; const Options: array of string;
   MaskFPUExceptions: Boolean = True);
+
+{$IFDEF MSWINDOWS}
+{ The jvm.dll of the newest JDK or JRE 17 or later that is registered for this
+  process's bitness (a 32-bit process sees the 32-bit registry view), or ''.
+  Searched in HKCU, then HKLM, under KeyPrefix (normally 'SOFTWARE\'):
+    JavaSoft\JDK, JavaSoft\JRE            (Oracle; CurrentVersion is preferred)
+    Eclipse Adoptium\JDK, ...\JRE, Microsoft\JDK   (<version>\hotspot\MSI, Path)
+    Azul Systems\Zulu                     (<name>, InstallationPath)
+  Only installations whose bin\server\jvm.dll exists and has this process's
+  bitness count. }
+function JavaRegistryJvmPath(const KeyPrefix: string = 'SOFTWARE\'): string;
+{$ENDIF}
 
 { Use an already running JVM, e.g. when this Pascal code is a native library
   loaded by Java (call it from JNI_OnLoad). }
@@ -528,6 +541,16 @@ var
   Home: string;
 begin
   Home := GetEnvironmentVariable('JAVA_HOME');
+  {$IFDEF MSWINDOWS}
+  if Home = '' then
+  begin
+    Result := JavaRegistryJvmPath;
+    if Result = '' then
+      raise EJavaError.Create('JAVA_HOME is not set, no jvm.dll path was given, and no JDK 17 or ' +
+        'later of this bitness is registered (JavaSoft, Eclipse Adoptium, Microsoft, Azul Zulu)');
+    Exit;
+  end;
+  {$ENDIF}
   if Home = '' then
     raise EJavaError.Create('JAVA_HOME is not set and no libjvm path was given');
   {$IFDEF MSWINDOWS}
@@ -591,20 +614,17 @@ end;
 
 { A jvm.dll for another architecture fails in LoadLibrary with "not a valid
   Win32 application"; say what is wrong instead. Reads the PE header only. }
-procedure CheckJvmMachine(const Path: string);
-{$IFDEF JR_MACHINE_UNKNOWN}
-begin
-end;
-{$ELSE}
+{ The PE machine type of a DLL, 0 if it can't be read. }
+function JvmFileMachine(const Path: string): Word;
 var
   F: THandle;
   Buf: array[0..1023] of Byte;
   N, PE: Integer;
-  M: Word;
 begin
+  Result := 0;
   F := FileOpen(Path, fmOpenRead or fmShareDenyNone);
   if F = THandle(-1) then
-    Exit;   { LoadLibrary reports it }
+    Exit;
   try
     N := FileRead(F, Buf, SizeOf(Buf));
   finally
@@ -615,9 +635,20 @@ begin
   PE := Buf[$3C] or (Buf[$3D] shl 8) or (Buf[$3E] shl 16) or (Buf[$3F] shl 24);
   if (PE < 0) or (PE + 6 > N) or (Buf[PE] <> Ord('P')) or (Buf[PE + 1] <> Ord('E')) then
     Exit;
-  M := Buf[PE + 4] or (Buf[PE + 5] shl 8);
-  if M = JR_MACHINE then
-    Exit;
+  Result := Buf[PE + 4] or (Buf[PE + 5] shl 8);
+end;
+
+procedure CheckJvmMachine(const Path: string);
+{$IFDEF JR_MACHINE_UNKNOWN}
+begin
+end;
+{$ELSE}
+var
+  M: Word;
+begin
+  M := JvmFileMachine(Path);
+  if (M = 0) or (M = JR_MACHINE) then
+    Exit;   { unreadable: LoadLibrary reports it }
   if JR_MACHINE = $014C then
     raise EJavaError.CreateFmt('%s is a %s JVM, but this process is 32-bit (x86): it needs a ' +
       '32-bit JVM, from JDK 17 to 23 (JDK 24 and later have no 32-bit Windows version)',
@@ -627,6 +658,223 @@ begin
       [Path, MachineName(M), MachineName(JR_MACHINE), MachineName(JR_MACHINE)]);
 end;
 {$ENDIF}
+
+{ Registry search for a JDK (JavaRegistryJvmPath). advapi32 is declared here,
+  so neither compiler needs another unit. }
+type
+  TJrHKey = NativeUInt;
+  TJrNames = array of UnicodeString;
+  TJrVersion = array of Integer;
+
+const
+  JR_HKCU = TJrHKey($80000001);
+  JR_HKLM = TJrHKey($80000002);
+  JR_KEY_READ = $20019;
+
+function JrRegOpenKeyExW(Key: TJrHKey; SubKey: PWideChar; Options, Desired: Cardinal;
+  out Res: TJrHKey): LongInt; stdcall; external 'advapi32.dll' name 'RegOpenKeyExW';
+function JrRegCloseKey(Key: TJrHKey): LongInt; stdcall; external 'advapi32.dll' name 'RegCloseKey';
+function JrRegEnumKeyExW(Key: TJrHKey; Index: Cardinal; Name: PWideChar; var NameLen: Cardinal;
+  Reserved, Cls, ClsLen, LastWrite: Pointer): LongInt; stdcall;
+  external 'advapi32.dll' name 'RegEnumKeyExW';
+function JrRegQueryValueExW(Key: TJrHKey; Name: PWideChar; Reserved: Pointer; ValType: PCardinal;
+  Data: Pointer; DataLen: PCardinal): LongInt; stdcall; external 'advapi32.dll' name 'RegQueryValueExW';
+
+function RegOpen(Root: TJrHKey; const Path: UnicodeString; out Key: TJrHKey): Boolean;
+begin
+  Result := JrRegOpenKeyExW(Root, PWideChar(Path), 0, JR_KEY_READ, Key) = 0;
+end;
+
+{ A REG_SZ / REG_EXPAND_SZ value ('' = the default value), '' when missing. }
+function RegString(Root: TJrHKey; const Path, Name: UnicodeString): UnicodeString;
+var
+  K: TJrHKey;
+  T, Len: Cardinal;
+begin
+  Result := '';
+  if not RegOpen(Root, Path, K) then
+    Exit;
+  try
+    Len := 0;
+    if (JrRegQueryValueExW(K, PWideChar(Name), nil, @T, nil, @Len) <> 0) or ((T <> 1) and (T <> 2))
+      or (Len < 2) then
+      Exit;
+    SetLength(Result, Len div 2);
+    if JrRegQueryValueExW(K, PWideChar(Name), nil, @T, PWideChar(Result), @Len) <> 0 then
+    begin
+      Result := '';
+      Exit;
+    end;
+    while (Length(Result) > 0) and (Result[Length(Result)] = #0) do
+      SetLength(Result, Length(Result) - 1);
+  finally
+    JrRegCloseKey(K);
+  end;
+end;
+
+function RegSubKeys(Root: TJrHKey; const Path: UnicodeString): TJrNames;
+var
+  K: TJrHKey;
+  Buf: array[0..255] of WideChar;
+  Len, I: Cardinal;
+begin
+  Result := nil;
+  if not RegOpen(Root, Path, K) then
+    Exit;
+  try
+    I := 0;
+    while True do
+    begin
+      Len := Length(Buf);
+      if JrRegEnumKeyExW(K, I, @Buf[0], Len, nil, nil, nil, nil) <> 0 then
+        Break;
+      SetLength(Result, Length(Result) + 1);
+      SetString(Result[High(Result)], PWideChar(@Buf[0]), Len);
+      Inc(I);
+    end;
+  finally
+    JrRegCloseKey(K);
+  end;
+end;
+
+{ The numbers in a version or key name: '21.0.1+12' -> 21 0 1 12, 'zulu-17' -> 17. }
+function ParseVersion(const S: UnicodeString): TJrVersion;
+var
+  I, N: Integer;
+  InNum: Boolean;
+begin
+  Result := nil;
+  N := 0;
+  InNum := False;
+  for I := 1 to Length(S) do
+    if (S[I] >= '0') and (S[I] <= '9') then
+    begin
+      N := N * 10 + Ord(S[I]) - Ord('0');
+      InNum := True;
+    end
+    else if InNum then
+    begin
+      SetLength(Result, Length(Result) + 1);
+      Result[High(Result)] := N;
+      N := 0;
+      InNum := False;
+    end;
+  if InNum then
+  begin
+    SetLength(Result, Length(Result) + 1);
+    Result[High(Result)] := N;
+  end;
+end;
+
+function CompareVersions(const A, B: TJrVersion): Integer;
+var
+  I: Integer;
+begin
+  for I := 0 to High(A) do
+  begin
+    if I > High(B) then
+      Exit(1);
+    if A[I] <> B[I] then
+      Exit(A[I] - B[I]);
+  end;
+  if Length(B) > Length(A) then
+    Result := -1
+  else
+    Result := 0;
+end;
+
+function JavaRegistryJvmPath(const KeyPrefix: string): string;
+const
+  Roots: array[0..1] of TJrHKey = (JR_HKCU, JR_HKLM);
+var
+  Prefix: UnicodeString;
+  Best: TJrVersion;
+  BestPath, Preferred: string;
+  R: Integer;
+
+  { jvm.dll of Home if Version is 17 or later and the DLL exists with this
+    process's bitness; else '' }
+  function Usable(const Home: UnicodeString; const V: TJrVersion): string;
+  begin
+    Result := '';
+    if (Home = '') or (Length(V) = 0) or (V[0] < 17) then
+      Exit;
+    Result := IncludeTrailingPathDelimiter(string(Home)) + 'bin\server\jvm.dll';
+    if not FileExists(Result) then
+      Result := ''
+    {$IFNDEF JR_MACHINE_UNKNOWN}
+    else if JvmFileMachine(Result) <> JR_MACHINE then
+      Result := ''
+    {$ENDIF};
+  end;
+
+  procedure Consider(const Home: UnicodeString; const Version: UnicodeString);
+  var
+    V: TJrVersion;
+    P: string;
+  begin
+    V := ParseVersion(Version);
+    P := Usable(Home, V);
+    if (P <> '') and ((BestPath = '') or (CompareVersions(V, Best) > 0)) then
+    begin
+      Best := V;
+      BestPath := P;
+    end;
+  end;
+
+  procedure JavaSoft(Root: TJrHKey; const Key: UnicodeString);
+  var
+    Names: TJrNames;
+    Cur: UnicodeString;
+    J: Integer;
+  begin
+    Cur := RegString(Root, Key, 'CurrentVersion');
+    if (Cur <> '') and (Preferred = '') then
+      Preferred := Usable(RegString(Root, Key + '\' + Cur, 'JavaHome'), ParseVersion(Cur));
+    Names := RegSubKeys(Root, Key);
+    for J := 0 to High(Names) do
+      Consider(RegString(Root, Key + '\' + Names[J], 'JavaHome'), Names[J]);
+  end;
+
+  procedure HotspotMsi(Root: TJrHKey; const Key: UnicodeString);
+  var
+    Names: TJrNames;
+    J: Integer;
+  begin
+    Names := RegSubKeys(Root, Key);
+    for J := 0 to High(Names) do
+      Consider(RegString(Root, Key + '\' + Names[J] + '\hotspot\MSI', 'Path'), Names[J]);
+  end;
+
+  procedure Zulu(Root: TJrHKey; const Key: UnicodeString);
+  var
+    Names: TJrNames;
+    J: Integer;
+  begin
+    Names := RegSubKeys(Root, Key);
+    for J := 0 to High(Names) do
+      Consider(RegString(Root, Key + '\' + Names[J], 'InstallationPath'), Names[J]);
+  end;
+
+begin
+  Prefix := UnicodeString(KeyPrefix);
+  Best := nil;
+  BestPath := '';
+  Preferred := '';
+  for R := 0 to High(Roots) do
+  begin
+    JavaSoft(Roots[R], Prefix + 'JavaSoft\JDK');
+    JavaSoft(Roots[R], Prefix + 'JavaSoft\JRE');
+    HotspotMsi(Roots[R], Prefix + 'Eclipse Adoptium\JDK');
+    HotspotMsi(Roots[R], Prefix + 'Eclipse Adoptium\JRE');
+    HotspotMsi(Roots[R], Prefix + 'Microsoft\JDK');
+    Zulu(Roots[R], Prefix + 'Azul Systems\Zulu');
+  end;
+  if Preferred <> '' then
+    Result := Preferred
+  else
+    Result := BestPath;
+end;
 {$ENDIF}
 
 function LoadJvmSymbol(const Path: string): Pointer;

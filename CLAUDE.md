@@ -178,7 +178,13 @@ mvn -B verify                                                              # Jav
   (the PE machine type of `jvm.dll` against the process's, a typed constant chosen with
   `{$IF defined(CPUX64) or defined(CPUX86_64)}` etc.). Constant conditions such as
   `if SizeOf(Pointer) = 8` make FPC warn about unreachable code, which `-Sew` turns into errors:
-  use `{$IF}` or typed constants. `TestBindings` has 2 Windows-only JVM checks (77 there, 75 elsewhere).
+  use `{$IF}` or typed constants. `TestBindings` has 4 Windows-only JVM checks (79 there, 75 elsewhere).
+- Windows without `JAVA_HOME`: `DefaultLibJvmPath` uses `JavaRegistryJvmPath` (HKCU then HKLM;
+  JavaSoft JDK/JRE with CurrentVersion first, Eclipse Adoptium and Microsoft `<ver>\hotspot\MSI`
+  Path, Azul Zulu InstallationPath; newest version >= 17 whose jvm.dll exists with the right
+  machine type). advapi32 is declared in the unit, so no Windows/registry unit is needed. The
+  test builds a fake tree under `HKCU\SOFTWARE\PascalJavaBridgeTest` (KeyPrefix) and deletes it.
+  JDKs on this machine are unzipped, so nothing real is registered here.
 
 ## Known issues / limits
 
