@@ -454,6 +454,63 @@ begin
     (GetTickCount64 - T0) * 1e6 / (N div 5)]));
 end;
 
+{$IFDEF MSWINDOWS}
+{ Before the real start: a missing jvm.dll and one of the other bitness fail with a clear
+  message. The wrong one is a fake: just the PE header bytes the check reads. }
+function StartError(const Path: string): string;
+begin
+  Result := '';
+  try
+    JavaStartVM(Path, []);
+    JavaStopVM;
+    Result := 'started';
+  except
+    on E: EJavaError do
+      Result := E.Message;
+  end;
+end;
+
+procedure TestJvmChecks;
+var
+  F: file of Byte;
+  B: array[0..$47] of Byte;
+  Fake: string;
+  Wrong: Word;
+  Msg: string;
+begin
+  WriteLn('JVM checks');
+  Msg := StartError(ExtractFilePath(ParamStr(0)) + 'no-such-jvm.dll');
+  Check(Pos('No JVM at', Msg) > 0, 'missing jvm.dll: ' + Msg);
+  {$IF defined(CPU64) or defined(CPU64BITS)}
+  Wrong := $014C;
+  {$ELSE}
+  Wrong := $8664;
+  {$IFEND}
+  FillChar(B, SizeOf(B), 0);
+  B[0] := Ord('M');
+  B[1] := Ord('Z');
+  B[$3C] := $40;                         { e_lfanew }
+  B[$40] := Ord('P');
+  B[$41] := Ord('E');
+  B[$44] := Lo(Wrong);
+  B[$45] := Hi(Wrong);
+  Fake := ExtractFilePath(ParamStr(0)) + 'fake-jvm.dll';
+  AssignFile(F, Fake);
+  Rewrite(F);
+  BlockWrite(F, B, SizeOf(B));
+  CloseFile(F);
+  Msg := StartError(Fake);
+  DeleteFile(Fake);
+  {$IF defined(CPU64) or defined(CPU64BITS)}
+  Check(Pos('is a 32-bit (x86) JVM, but this process is 64-bit (x64)', Msg) > 0,
+    'wrong bitness: ' + Msg);
+  {$ELSE}
+  Check((Pos('is a 64-bit (x64) JVM, but this process is 32-bit (x86)', Msg) > 0)
+    and (Pos('JDK 17 to 23', Msg) > 0), 'wrong bitness: ' + Msg);
+  {$IFEND}
+end;
+{$ENDIF}
+
 var
   ClassPath: string;
   CheckJNI: Boolean;
@@ -475,6 +532,9 @@ begin
     end;
     Inc(I);
   end;
+  {$IFDEF MSWINDOWS}
+  TestJvmChecks;
+  {$ENDIF}
   if CheckJNI then
     JavaStartVM('', ['-Djava.class.path=' + ClassPath, '-Xcheck:jni'])
   else

@@ -174,6 +174,11 @@ mvn -B verify                                                              # Jav
 - Win64 hides calling-convention bugs (one convention; structs > 8 bytes go by pointer). COM
   `[in] VARIANT` must be a plain `OleVariant` value parameter, not `const` (by reference on Win32).
   Test 32-bit after touching ABI-level code.
+- `LoadJvmSymbol` checks first: a missing file ("No JVM at") and, on Windows, `CheckJvmMachine`
+  (the PE machine type of `jvm.dll` against the process's, a typed constant chosen with
+  `{$IF defined(CPUX64) or defined(CPUX86_64)}` etc.). Constant conditions such as
+  `if SizeOf(Pointer) = 8` make FPC warn about unreachable code, which `-Sew` turns into errors:
+  use `{$IF}` or typed constants. `TestBindings` has 2 Windows-only JVM checks (77 there, 75 elsewhere).
 
 ## Known issues / limits
 

@@ -331,8 +331,17 @@ silent default. Order:
 
 `Required` was left out: a missing file simply means no settings. Tested by `TestComConfig`
 (Delphi, `JAVA_HOME` removed), late bound without `Start` and early bound with `Start` plus
-options of its own, and by error cases. Still open from 3a: the registry as a last JVM lookup and
-the bitness check.
+options of its own, and by error cases.
+
+**Progress (2026-11-28): the bitness check.** It is in the runtime (`JavaBridge.pas`, Windows), so
+every program gets it, not only the COM servers. Before `LoadLibrary`, `CheckJvmMachine` reads the
+PE header of `jvm.dll` and compares its machine type with the process's own, chosen at compile
+time: x64, x86 or ARM64. A mismatch raises `EJavaError`: "...jvm.dll is a 64-bit (x64) JVM, but
+this process is 32-bit (x86): it needs a 32-bit JVM, from JDK 17 to 23 (JDK 24 and later have no
+32-bit Windows version)". A missing file gives "No JVM at ...". Through COM, a client such as
+32-bit Excel gets these as the error text. `TestBindings` checks both on Windows with a missing
+path and a fake `jvm.dll` of the other bitness (just the header bytes). That runs as 64-bit (FPC,
+dcc64) and as 32-bit (dcc32). Still open from 3a: the registry as a last JVM lookup.
 
 Found on the way: with two or more extra interfaces (see "All wrapped interfaces"), an Auto class
 got field, getter, field, getter, and Delphi rejects a field after a method (E2169). The fields now

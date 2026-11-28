@@ -413,7 +413,9 @@ For Each item In list : WScript.Echo item : Next
 
 The JVM runs inside the client process, so it must have the client's bitness: 64-bit `cscript`
 or Office needs a 64-bit JDK and a dcc64 build, 32-bit ones need dcc32 and a 32-bit JDK (17 to
-23: JDK 24 removed the 32-bit Windows port). There is
+23: JDK 24 removed the 32-bit Windows port). A `jvm.dll` of the wrong bitness gives an error
+that says so ("... is a 64-bit (x64) JVM, but this process is 32-bit (x86) ..."), not Windows'
+"not a valid Win32 application"; the runtime reads the DLL's header before loading it. There is
 one JVM per process, and the DLL stays loaded once it is loaded. **PowerShell** binds COM
 properties only through type info, which this server doesn't have. Read properties and fields as
 methods (`$jvm.Running()`, `$jvm.Static("java.lang.Integer").MAX_VALUE()`) and set the JVM path
@@ -682,9 +684,10 @@ either, so untick it while you're hunting one.
   with `Start('', options)` (6 tests). `TestComConfig` (Delphi) tests the
   [settings file](#server-settings-file), with `JAVA_HOME` removed: late bound without `Start`,
   and early bound with `Start('', options)` (11 tests each).
-* Tested with **Delphi 11** (dcc64) on Windows x64 and **JDK 25**: the same 75 tests pass, with
-  `-Xcheck:jni`, in both layouts. Run them with `mvn verify -Ddcc.executable=dcc64` (profile
-  `delphi-tests`).
+* Tested with **Delphi 11** (dcc64) on Windows x64 and **JDK 25**: the same tests pass, with
+  `-Xcheck:jni`, in both layouts, plus 2 Windows-only JVM checks (77): a missing `jvm.dll` and
+  one of the wrong bitness give clear errors. Run them with `mvn verify -Ddcc.executable=dcc64`
+  (profile `delphi-tests`).
   That profile also runs `TestCom` (65 tests of the COM late binding) and `TestComEarly` (65
   tests of the generated early binding, in both layouts), under `-Xcheck:jni`.
   **32-bit** (dcc32, a 32-bit Temurin 17 JRE): add
@@ -702,7 +705,7 @@ either, so untick it while you're hunting one.
   terminal: a process of a packaged (MSIX) app has its own copy of `HKCU`, so Office, which COM
   starts outside that package, doesn't see the registration.
   **FPC 3.2.4** on Windows x64 (`-Dfpc.executable=<path to fpc.exe>`) compiles both layouts with
-  `-Sew` and passes the same 75 tests; FPC for 32-bit Windows (i386-win32) has not been tested.
+  `-Sew` and passes the same 77 tests; FPC for 32-bit Windows (i386-win32) has not been tested.
 * Callbacks can implement Java **interfaces** only, not abstract classes
   (`java.lang.reflect.Proxy` cannot extend classes).
 * A callback call (about 335 ns) goes through `Proxy` plus boxing. Generating a dedicated Java

@@ -565,8 +565,77 @@ begin
 end;
 {$ENDIF}
 
+{$IFDEF MSWINDOWS}
+{ the PE machine type of this program's own code, which jvm.dll must have
+  (typed constants: no "unreachable code" warnings for the tests below) }
+{$IF defined(CPUX64) or defined(CPUX86_64)}
+const JR_MACHINE: Word = $8664;
+{$ELSEIF defined(CPUX86) or defined(CPUI386)}
+const JR_MACHINE: Word = $014C;
+{$ELSEIF defined(CPUARM64) or defined(CPUAARCH64)}
+const JR_MACHINE: Word = $AA64;
+{$ELSE}
+  {$DEFINE JR_MACHINE_UNKNOWN}
+{$IFEND}
+
+function MachineName(M: Word): string;
+begin
+  case M of
+    $8664: Result := '64-bit (x64)';
+    $014C: Result := '32-bit (x86)';
+    $AA64: Result := 'ARM64';
+  else
+    Result := 'machine type $' + IntToHex(M, 4);
+  end;
+end;
+
+{ A jvm.dll for another architecture fails in LoadLibrary with "not a valid
+  Win32 application"; say what is wrong instead. Reads the PE header only. }
+procedure CheckJvmMachine(const Path: string);
+{$IFDEF JR_MACHINE_UNKNOWN}
+begin
+end;
+{$ELSE}
+var
+  F: THandle;
+  Buf: array[0..1023] of Byte;
+  N, PE: Integer;
+  M: Word;
+begin
+  F := FileOpen(Path, fmOpenRead or fmShareDenyNone);
+  if F = THandle(-1) then
+    Exit;   { LoadLibrary reports it }
+  try
+    N := FileRead(F, Buf, SizeOf(Buf));
+  finally
+    FileClose(F);
+  end;
+  if (N < $40) or (Buf[0] <> Ord('M')) or (Buf[1] <> Ord('Z')) then
+    Exit;
+  PE := Buf[$3C] or (Buf[$3D] shl 8) or (Buf[$3E] shl 16) or (Buf[$3F] shl 24);
+  if (PE < 0) or (PE + 6 > N) or (Buf[PE] <> Ord('P')) or (Buf[PE + 1] <> Ord('E')) then
+    Exit;
+  M := Buf[PE + 4] or (Buf[PE + 5] shl 8);
+  if M = JR_MACHINE then
+    Exit;
+  if JR_MACHINE = $014C then
+    raise EJavaError.CreateFmt('%s is a %s JVM, but this process is 32-bit (x86): it needs a ' +
+      '32-bit JVM, from JDK 17 to 23 (JDK 24 and later have no 32-bit Windows version)',
+      [Path, MachineName(M)])
+  else
+    raise EJavaError.CreateFmt('%s is a %s JVM, but this process is %s: it needs a %s JVM',
+      [Path, MachineName(M), MachineName(JR_MACHINE), MachineName(JR_MACHINE)]);
+end;
+{$ENDIF}
+{$ENDIF}
+
 function LoadJvmSymbol(const Path: string): Pointer;
 begin
+  if not FileExists(Path) then
+    raise EJavaError.CreateFmt('No JVM at %s (check JAVA_HOME, or the path given)', [Path]);
+  {$IFDEF MSWINDOWS}
+  CheckJvmMachine(Path);
+  {$ENDIF}
   {$IFDEF FPC}
   GLib := LoadLibrary(Path);
   if GLib = NilHandle then
