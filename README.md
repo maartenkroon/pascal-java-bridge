@@ -468,9 +468,14 @@ How calls work:
   `long` is `Integer` when it fits, else `Int64` (VBScript has no `Int64`); `float`/`double`
   are `Single`/`Double`; `char`/`String` are `BSTR`; arrays are variant arrays; any other object
   is a new `TJavaDispatch`.
-* **Default member** (`DISPID_VALUE`): `obj(i)` calls `get(i)`, `obj(i) = x` calls `set(i, x)`,
-  and `obj` on its own is `toString()`. **For Each** works on an `Iterable`, `Iterator`,
-  `Enumeration`, `Map` (its entries) or array.
+* **Collections**: a Java `List`, `Map`, other `Collection` or array also has `Count` and
+  `Item(key)`, unless its class has members of those names. A `List` or array is indexed
+  (0-based), a `Map` by key, another `Collection` (a `Set`) by position in iteration order, read
+  only. `Item(key) = x` calls `set` on a List and `put` on a Map.
+* **Default member** (`DISPID_VALUE`): on a collection `obj(key)` is `Item`, so `list(0)`,
+  `map("k")` and `map("k") = v` work. On other objects `obj(i)` calls `get(i)` and `obj(i) = x`
+  calls `set(i, x)`. `obj` on its own is `toString()` (`CStr(obj)`, `MsgBox obj`). **For Each**
+  works on an `Iterable`, `Iterator`, `Enumeration`, `Map` (its entries) or array.
 * **Exceptions**: a Java exception becomes a COM exception (`DISP_E_EXCEPTION`). Its source is
   the Java class name and its description is the message. Delphi raises `EOleException`.
 * **Callbacks**: `Implement` calls the COM object's method with the Java method's name. If the
@@ -585,8 +590,15 @@ Rules:
   `IJBaseDisp` that is an `IJTortureDisp` too. `Torture.list()`, declared `List`, returns an
   `IJArrayListDisp`, so VBScript can call `trimToSize` on it. Constructors and `Implement` return
   their exact type. An object of an unwrapped class gets the declared type (`Cast` converts).
-* `Object.toString` is the default member (DISPID 0), and every `Iterable`, `Map`, `Iterator` and
-  `Enumeration` has `_NewEnum`, so For Each works.
+* **Collections**: every `Collection` and `Map` type has `Count` and an indexed `Item(key)`
+  property (read and write), as for late binding: a List by index, a Map by key, a Set by
+  position (read only). Every `Iterable`, `Map`, `Iterator` and `Enumeration` has `_NewEnum`, so
+  For Each works.
+* **Default member** (DISPID 0): the hidden `_Default` of `IJObjectDisp`, inherited by every
+  interface. Without a key it is `toString` (`CStr(obj)`, `MsgBox obj`). With a key it is `Item`:
+  `list(0)`, `list(0) = x`, `map("k") = v` in VBA and VBScript, `list[0]` and `map["k"]` in C#,
+  `AL[0]` in Delphi. A key on an object that is no collection is an error. It lives in the root
+  because a type library allows only one DISPID 0 per inheritance chain.
 * Java exceptions become COM errors through `IErrorInfo` (source: the Java class), so C# gets a
   `COMException` and Delphi an `EOleException`.
 * **Type library**: built at run time through `ICreateTypeLib2` (unit `JavaBridgeAuto`). `IDispatch`

@@ -12,6 +12,7 @@ import java.lang.reflect.Modifier;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.Enumeration;
@@ -99,6 +100,65 @@ public final class DynamicInvoker {
         }
         if (!methods.isEmpty()) return call(methods, target, args, name);
         throw new NoSuchMethodException(describe(view, name, args));
+    }
+
+    // ------------------------------------------------------------------ COM collections
+
+    /** True for what COM clients can use as a collection (Count, Item): Collections, Maps, arrays. */
+    public static boolean isCollection(Object obj) {
+        return obj instanceof Collection<?> || obj instanceof Map<?, ?> || (obj != null && obj.getClass().isArray());
+    }
+
+    /** Count: size() of a Collection or Map, length of an array. */
+    public static int count(Object obj) {
+        if (obj instanceof Collection<?> c) return c.size();
+        if (obj instanceof Map<?, ?> m) return m.size();
+        if (obj != null && obj.getClass().isArray()) return Array.getLength(obj);
+        throw new IllegalArgumentException(typeName(obj) + " is not a collection");
+    }
+
+    /**
+     * Item(key): a List or array by (0-based) index, a Map by key, another Collection by its
+     * position in iteration order.
+     */
+    public static Object item(Object obj, Object key) {
+        if (obj instanceof Map<?, ?> m) return m.get(key);
+        if (obj instanceof List<?> l) return l.get(index(key));
+        if (obj != null && obj.getClass().isArray()) return Array.get(obj, index(key));
+        if (obj instanceof Collection<?> c) {
+            int i = index(key);
+            if (i < 0 || i >= c.size()) throw new IndexOutOfBoundsException("Index " + i + " out of bounds for size " + c.size());
+            Iterator<?> it = c.iterator();
+            for (int n = 0; n < i; n++) it.next();
+            return it.next();
+        }
+        throw new IllegalArgumentException(typeName(obj) + " is not a collection");
+    }
+
+    /** Item(key) = value: List.set, Map.put, an array element. Other Collections have no positions. */
+    @SuppressWarnings("unchecked")
+    public static void setItem(Object obj, Object key, Object value) {
+        if (obj instanceof Map<?, ?> m) {
+            ((Map<Object, Object>) m).put(key, value);
+        } else if (obj instanceof List<?> l) {
+            ((List<Object>) l).set(index(key), value);
+        } else if (obj != null && obj.getClass().isArray()) {
+            Class<?> e = obj.getClass().getComponentType();
+            if (cost(value, e) < 0)
+                throw new IllegalArgumentException("cannot store " + typeName(value) + " in " + e.getName() + "[]");
+            Array.set(obj, index(key), convert(value, e));
+        } else if (obj instanceof Collection<?>) {
+            throw new UnsupportedOperationException(typeName(obj) + " has no positions: use add/remove");
+        } else {
+            throw new IllegalArgumentException(typeName(obj) + " is not a collection");
+        }
+    }
+
+    private static int index(Object key) {
+        if (key instanceof Number n && n.doubleValue() == Math.rint(n.doubleValue())
+                && n.doubleValue() >= Integer.MIN_VALUE && n.doubleValue() <= Integer.MAX_VALUE)
+            return n.intValue();
+        throw new IllegalArgumentException("an index must be a whole number, not " + typeName(key));
     }
 
     /** Creates an instance of {@code cls}, choosing the constructor from the argument types. */

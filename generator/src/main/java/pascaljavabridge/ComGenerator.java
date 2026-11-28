@@ -64,7 +64,7 @@ final class ComGenerator {
             "syncobjs", "tcriticalsection", "lr", "lb", "lt", "lc", "lv", "javacomimplementtyped",
             "javacomtypedtarget", "tjavadispatchfunc", "jvalue", "jarray", "jobject", "jclass", "atarget", "aindex",
             "javacomcacheintf", "jrcomlibdir", "tjavacomsettings", "javacomsettings", "javacomsettingsfile",
-            "javacomstartvm",
+            "javacomstartvm", "javacomiscollection", "javacomcount", "javacomitem", "javacomsetitem", "javacomdefault",
             "aargs");
 
     enum Kind { METHOD, GET, PUT }
@@ -188,8 +188,7 @@ final class ComGenerator {
                     case METHOD -> {
                         Func f = func(m.javaName.equals("toString") && m.params.length == 0 && t.parent == null
                                 ? tab.claim("toString") : tab.claim(BindingGenerator.mangle(m.javaName)), Kind.METHOD);
-                        // Object.toString is the default member: MsgBox obj, CStr(obj)
-                        f.dispId = f.comName.equals("toString") && t.parent == null ? 0 : tab.nextDispId++;
+                        f.dispId = tab.nextDispId++;
                         f.member = m;
                         for (Class<?> p : m.params) f.params.add(ctype(p));
                         f.ret = m.ret == void.class ? null : ctype(m.ret);
@@ -222,6 +221,47 @@ final class ComGenerator {
                 f.ret = new CType("IUnknown", "UNKNOWN", null, null);
                 f.special = "  Result := JavaComEnum(FJava);\n";
                 fs.add(f);
+            }
+            CType variant = new CType("OleVariant", "VARIANT", Object.class, null);
+            // The default member (DISPID 0), once, in the root (a type library allows only one
+            // DISPID 0 per inheritance chain): obj alone is toString (CStr, MsgBox), obj(key) and
+            // obj(key) = v are Item for collections (list(0), map("k") = v, a C# indexer).
+            if (t.parent == null) {
+                String d = tab.claimProperty("_Default");
+                Func get = func(d, Kind.GET);
+                get.dispId = 0;
+                get.params.add(new CType("OleVariant", "VARIANT?", Object.class, null));
+                get.ret = variant;
+                get.special = "  Result := JavaComDefault(FJava, p0);\n";
+                Func put = func(d, Kind.PUT);
+                put.dispId = 0;
+                put.params.add(variant);
+                put.params.add(variant);
+                put.special = "  JavaComSetItem(FJava, p0, p1);\n";
+                fs.add(get);
+                fs.add(put);
+            }
+            // COM collections: Count and Item(key) on Collections and Maps, unless an ancestor
+            // already has them
+            if (isCollectionLike(t.cls) && (t.parent == null || !isCollectionLike(t.parent.cls))) {
+                Func count = func(tab.claimProperty("Count"), Kind.GET);
+                count.dispId = tab.nextDispId++;
+                count.ret = new CType("Integer", "I4", int.class, null);
+                count.special = "  Result := JavaComCount(FJava);\n";
+                String item = tab.claimProperty("Item");
+                Func get = func(item, Kind.GET);
+                get.dispId = tab.nextDispId++;
+                get.params.add(variant);
+                get.ret = variant;
+                get.special = "  Result := JavaComItem(FJava, p0);\n";
+                Func put = func(item, Kind.PUT);
+                put.dispId = get.dispId;
+                put.params.add(variant);
+                put.params.add(variant);
+                put.special = "  JavaComSetItem(FJava, p0, p1);\n";
+                fs.add(count);
+                fs.add(get);
+                fs.add(put);
             }
             inst.put(t, fs);
             for (Func f : fs) funcOwner.put(f, t);
@@ -382,6 +422,10 @@ final class ComGenerator {
         if (c == short.class) return 9;
         if (c == byte.class) return 10;
         return 11;   // arrays
+    }
+
+    static boolean isCollectionLike(Class<?> c) {
+        return java.util.Collection.class.isAssignableFrom(c) || Map.class.isAssignableFrom(c);
     }
 
     static boolean isEnumerable(Class<?> c) {
@@ -738,10 +782,16 @@ final class ComGenerator {
         for (String p : props) {
             Func get = null, put = null;
             for (Func f : fs) if (p.equals(f.property)) { if (f.kind == Kind.GET) get = f; else put = f; }
-            sb.append("    property ").append(BindingGenerator.esc(p)).append(": ").append(get.ret.pas())
-                    .append(" read ").append(get.pasName);
+            // an indexed property (Item[key]) declares its index parameters; DISPID 0 makes it the default
+            List<String> idx = new ArrayList<>();
+            for (int i = 0; i < get.params.size(); i++) idx.add("p" + i + ": " + get.params.get(i).pas());
+            sb.append("    property ").append(BindingGenerator.esc(p))
+                    .append(idx.isEmpty() ? "" : "[" + String.join("; ", idx) + "]").append(": ")
+                    .append(get.ret.pas()).append(" read ").append(get.pasName);
             if (put != null) sb.append(" write ").append(put.pasName);
-            sb.append(";\n");
+            sb.append(";");
+            if (!idx.isEmpty() && get.dispId == 0) sb.append(" default;");
+            sb.append("\n");
         }
         sb.append("  end;\n\n");
     }

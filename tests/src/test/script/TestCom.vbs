@@ -41,6 +41,11 @@ Call Check(list(1) = "x", "default member: list(1)")
 list(1) = "y"
 Call Check(list.get(1) = "y", "default member put: list(1) = ...")
 Call Check(CStr(list) = "[42, y]", "default member: toString")
+Call Check(list.Count = 2 And list.Item(0) = 42, "Count and Item of a List")
+Dim map : Set map = jvm.New("java.util.HashMap")
+map("k") = "v"
+map.Item("n") = 7
+Call Check(map("k") = "v" And map.get("n") = 7 And map.Count = 2, "map(""k"") = v and map.Item(key) = v (put), Count")
 
 sum = 0
 For Each item In list.subList(0, 1)

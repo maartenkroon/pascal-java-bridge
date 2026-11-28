@@ -85,7 +85,11 @@ mvn -B verify                                                              # Jav
   output from BindingGenerator's model (after `assignNames`): its own `Scope` (outer = the global
   one), a COM `Table` per interface chain (unique names, `claimProperty` also claims
   `Get_`/`Set_`, DISPIDs), `C_n` implementing methods mapped by resolution clauses. The Delphi
-  interface order must equal the `AddFunc` order (vtable). With `--unit-per-package` it is still
+  interface order must equal the `AddFunc` order (vtable). Only ONE DISPID 0 per inheritance
+  chain (LayOut: "Duplicate ID in inheritance hierarchy"): it is the hidden `_Default` of the root
+  `IJObjectDisp` (optional key: `VARIANT?`; no key toString, a key Item via `JavaComDefault`).
+  Collection/Map types add `Count` and indexed `Item` (ordinary DISPIDs); indexed properties are
+  declared `property X[p0: ...]`, `default;` when DISPID 0. With `--unit-per-package` it is still
   one COM unit and one type library; its `uses` adds every package unit (names are global).
   Callback types also get `IJFooCallbackDisp` (only the abstract methods, parent `IDispatch`) and
   `ComDispatch_Foo`; `Implement` uses them when the object supports the interface. The COM unit

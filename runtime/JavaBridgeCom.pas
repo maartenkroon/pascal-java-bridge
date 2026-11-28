@@ -125,6 +125,18 @@ function JavaComStartVM(const JvmPath, ClassPath: string; const Options: array o
 { An IEnumVARIANT over an Iterable, Iterator, Enumeration, Map or array. }
 function JavaComEnum(const Obj: IJavaObject): IUnknown;
 
+{ COM collection members for Java Collections, Maps and arrays: Count, and
+  Item(key) to read and write. A List or array by (0-based) index, a Map by
+  key, another Collection by position in iteration order (read only). }
+function JavaComIsCollection(const Obj: IJavaObject): Boolean;
+function JavaComCount(const Obj: IJavaObject): Integer;
+function JavaComItem(const Obj: IJavaObject; const Key: OleVariant): OleVariant;
+procedure JavaComSetItem(const Obj: IJavaObject; const Key, Value: OleVariant);
+{ The default member (DISPID 0) of the generated COM objects: without a key
+  (Key missing or Empty) toString, so CStr(obj) works; with a key Item, so
+  list(0) and map("k") work. A key on an object that is no collection raises. }
+function JavaComDefault(const Obj: IJavaObject; const Key: OleVariant): OleVariant;
+
 implementation
 
 uses
@@ -144,14 +156,15 @@ type
   { Static methods of DynamicInvoker }
   TDynFn = (dfFindClass, dfMemberId, dfInvoke, dfNewInstance, dfCast, dfTypeCode,
     dfLongValue, dfDoubleValue, dfBooleanValue, dfStringValue, dfArrayElements,
-    dfIterator, dfHasNext, dfNext, dfAbstractMethods, dfCoerceResult);
+    dfIterator, dfHasNext, dfNext, dfAbstractMethods, dfCoerceResult, dfIsCollection,
+    dfCount, dfItem, dfSetItem);
 
 const
   DYN_CLASS: PAnsiChar = 'pascaljavabridge/dynamic/DynamicInvoker';
   DYN_NAME: array[TDynFn] of PAnsiChar = ('findClass', 'memberId', 'invoke',
     'newInstance', 'cast', 'typeCode', 'longValue', 'doubleValue', 'booleanValue',
     'stringValue', 'arrayElements', 'iterator', 'hasNext', 'next', 'abstractMethods',
-    'coerceResult');
+    'coerceResult', 'isCollection', 'count', 'item', 'setItem');
   DYN_SIG: array[TDynFn] of PAnsiChar = (
     '(Ljava/lang/String;)Ljava/lang/Class;',
     '(Ljava/lang/Class;ZLjava/lang/String;)I',
@@ -168,7 +181,11 @@ const
     '(Ljava/util/Iterator;)Z',
     '(Ljava/util/Iterator;)Ljava/lang/Object;',
     '(Ljava/lang/Class;)Ljava/lang/String;',
-    '(Ljava/lang/Class;ILjava/lang/Object;)Ljava/lang/Object;');
+    '(Ljava/lang/Class;ILjava/lang/Object;)Ljava/lang/Object;',
+    '(Ljava/lang/Object;)Z',
+    '(Ljava/lang/Object;)I',
+    '(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;',
+    '(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)V');
 
   { DynamicInvoker.typeCode }
   T_NULL = 0; T_BOOLEAN = 1; T_BYTE = 2; T_SHORT = 3; T_INT = 4; T_LONG = 5;
@@ -176,6 +193,9 @@ const
 
   IID_NULL: TGUID = '{00000000-0000-0000-0000-000000000000}';
   NEWENUM_NAME = '_NewEnum';
+  { Count and Item of a Java collection without Java members of those names }
+  DISPID_JCOUNT = $7FFF0001;
+  DISPID_JITEM = $7FFF0002;
 
 var
   GDynLock: TCriticalSection;
@@ -907,6 +927,12 @@ begin
     begin
       S := NewJavaString(Name);
       Id := DynCall(dfMemberId, [JV(JrHandle(FView)), JZ(IsStatic), JV(JrHandle(S))], jkInt).i;
+      if (Id = -1) and not IsStatic and (SameText(Name, 'Count') or SameText(Name, 'Item'))
+        and JavaComIsCollection(FObj) then
+        if SameText(Name, 'Count') then
+          Id := DISPID_JCOUNT
+        else
+          Id := DISPID_JITEM;
     end;
     SetDispID(DispIDs, 0, Id);
     if (Id = -1) or (NameCount > 1) then
@@ -919,15 +945,28 @@ begin
 end;
 
 { DISPID_VALUE: obj(i) is get(i), obj(i) = x is set(i, x), plain obj is
-  toString(). }
+  toString(). For a Collection, Map or array: Item (JavaComItem / JavaComSetItem),
+  so map("k") = v is put. }
 function TJavaDispatch.InvokeValue(Flags: Word; const Args: array of OleVariant): OleVariant;
 var
   Name: UnicodeString;
   S, R: IJavaObject;
   Id: Integer;
   A: jarray;
+  Put: Boolean;
 begin
-  if (Flags and (DISPATCH_PROPERTYPUT or DISPATCH_PROPERTYPUTREF)) <> 0 then
+  Put := (Flags and (DISPATCH_PROPERTYPUT or DISPATCH_PROPERTYPUTREF)) <> 0;
+  if (Length(Args) > 0) and not IsStatic and JavaComIsCollection(FObj) then
+  begin
+    if Put and (Length(Args) = 2) then
+    begin
+      JavaComSetItem(FObj, Args[0], Args[1]);
+      Exit(Unassigned);
+    end;
+    if not Put and (Length(Args) = 1) then
+      Exit(JavaComItem(FObj, Args[0]));
+  end;
+  if Put then
     Name := 'set'
   else if Length(Args) > 0 then
     Name := 'get'
@@ -969,6 +1008,23 @@ begin
     end
     else if DispID = DISPID_VALUE then
       V := InvokeValue(Flags, Args)
+    else if DispID = DISPID_JCOUNT then
+      V := JavaComCount(FObj)
+    else if DispID = DISPID_JITEM then
+    begin
+      if (Flags and (DISPATCH_PROPERTYPUT or DISPATCH_PROPERTYPUTREF)) <> 0 then
+      begin
+        if Length(Args) <> 2 then
+          raise EJavaError.Create('Item(key) = value needs a key and a value');
+        JavaComSetItem(FObj, Args[0], Args[1]);
+      end
+      else
+      begin
+        if Length(Args) <> 1 then
+          raise EJavaError.Create('Item needs a key (an index for a List or array)');
+        V := JavaComItem(FObj, Args[0]);
+      end;
+    end
     else
     begin
       A := NewArgArray(Args);
@@ -1359,6 +1415,44 @@ begin
       'can only be called on the thread that passed it to Implement', [string(IfaceName)]);
   JavaComReleasePending;
   Result := Pointer(CB.FCom);
+end;
+
+function JavaComIsCollection(const Obj: IJavaObject): Boolean;
+begin
+  Result := (Obj <> nil) and (DynCall(dfIsCollection, [JV(JrHandle(Obj))], jkBoolean).z <> 0);
+end;
+
+function JavaComCount(const Obj: IJavaObject): Integer;
+begin
+  Result := DynCall(dfCount, [JV(JrHandle(Obj))], jkInt).i;
+end;
+
+function JavaComItem(const Obj: IJavaObject; const Key: OleVariant): OleVariant;
+var
+  K: IJavaObject;
+begin
+  K := JavaFromVariant(Key);
+  Result := JavaToVariant(DynObj(dfItem, [JV(JrHandle(Obj)), JV(JrHandle(K))]));
+end;
+
+procedure JavaComSetItem(const Obj: IJavaObject; const Key, Value: OleVariant);
+var
+  K, V: IJavaObject;
+begin
+  K := JavaFromVariant(Key);
+  V := JavaFromVariant(Value);
+  DynCall(dfSetItem, [JV(JrHandle(Obj)), JV(JrHandle(K)), JV(JrHandle(V))], jkVoid);
+end;
+
+function JavaComDefault(const Obj: IJavaObject; const Key: OleVariant): OleVariant;
+begin
+  if (TVarData(Key).VType = varError) or VarIsEmpty(Key) then
+    Result := DynString(dfStringValue, [JV(JrHandle(Obj))])
+  else if JavaComIsCollection(Obj) then
+    Result := JavaComItem(Obj, Key)
+  else
+    raise EJavaError.CreateFmt('%s is not a collection: obj(key) needs a List, Map, other ' +
+      'Collection or array', [string(JavaClassNameOf(Obj))]);
 end;
 
 function JavaComEnum(const Obj: IJavaObject): IUnknown;

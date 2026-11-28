@@ -329,6 +329,18 @@ begin
     while Enum.Next(1, Item, Fetched) = S_OK do
       Sum := Sum + Integer(Item);
     Check(Sum = 6, '_NewEnum (For Each)');
+    Check((AL.Count = 3) and (AL[0] = 1) and (AL.Item[2] = 3), 'Count, and Item as the default property (AL[0])');
+    AL[1] := 20;
+    Check(AL.get(1) = 20, 'AL[1] := x (List.set)');
+    AL[1] := 2;
+    M['n'] := 'x';
+    Check((M.get('n') = 'x') and (M['k'] = 42) and (M.Count = 2), 'Map: M[key] := x (put), M[key], Count');
+    V := AL as IDispatch;
+    Check((V.Count = 3) and (V.Item[0] = 1), 'Count and Item through IDispatch (type info)');
+    Check(VarToStr(V) = '[1, 2, 3]', 'the default member without a key is toString (CStr)');
+    V := Unassigned;
+    Check(RaisesOle(procedure begin V := T._Default[0] end, 'is not a collection'),
+      'a key on an object that is no collection: error');
     Check(E.List.Cast(AL).size = 3, 'Cast to an interface');
     Check(E.List.IsInstance(AL) and not E.Map.IsInstance(AL), 'IsInstance');
     Check(Supports(AL, IJListDisp, LI) and (LI.size = 3) and (LI.get(0) = 1),

@@ -376,6 +376,27 @@ VBA and VB6 code expects `list(0)`, `list.Count` and `map("key")`. Now a `List` 
 - Tests in VBScript, VBA (`For i = 0 To list.Count - 1`) and C# (`list[0]` through the interop
   assembly's indexer).
 
+**Done (2026-11-28; decision 3: Item).** Different from the plan in one point: a type library
+allows only one DISPID 0 per inheritance chain ("Duplicate ID in inheritance hierarchy" from
+`LayOut`), and `IJObjectDisp` already had `toString` there. So no collection interface can have
+its own default member. Instead the root `IJObjectDisp` has one hidden `_Default` at DISPID 0,
+and `toString` got an ordinary DISPID:
+- get, with an optional key (`VARIANT?` in the builder, `PARAMFLAG_FOPT`): without a key it is
+  `toString`, with a key it is `Item`;
+- put: `Item(key) = value`.
+
+That gives both: `list(0)`, `map("k") = v`, C#'s `list[0]` and Delphi's `AL[0]`, while
+`CStr(list)` and `MsgBox obj` keep giving `toString`. A key on an object that is no collection is
+an error. `Collection` and `Map` types also get `Count` and an indexed `Item` property. The work is
+done by Java helpers in `DynamicInvoker` (`isCollection`, `count`, `item`, `setItem`): a List or
+array by index, a Map by key, another Collection by position in iteration order (read only).
+Pascal calls them through `JavaComCount` / `JavaComItem` / `JavaComSetItem` / `JavaComDefault`.
+Late binding uses the same helpers: `Count` and `Item` by name (DISPIDs `$7FFF0001/2`, unless the
+Java class has members of those names), and the default member with a key on a collection, so
+`map("k") = v` now calls `put` there too. Names starting with `_` are hidden in the type library.
+Tested from Delphi (late and early, both layouts), VBScript (late and early), C# (indexers) and
+VBA.
+
 ### 3c. Missing type mappings
 
 | COM | Java | Now | Proposal |
@@ -456,9 +477,8 @@ whenever the files are touched anyway.
    yes if 32-bit Office must use a current (64-bit) JDK, or the JVM must not run inside Office.
 2. **Which clients matter most.** VBA/VBScript/PowerShell mainly need Part 1. C#/C++/VB6
    gain most from Part 2.
-3. **Default member of collections (3b).** `Item` (VBA-style `list(0)`, `map("k")`) or keep
-   `toString` (`MsgBox list`, `CStr(list)`). Recommendation: `Item` for `List`, `Map`,
-   `Collection`; `toString` stays the default for everything else.
+3. **Default member of collections (3b).** Decided: `Item`. As built, the default member does
+   both: `Item` with a key, `toString` without one (see 3b).
 4. **`long` for VBScript (3c).** Keep `Int64` (exact; VBA 64-bit, C#, Delphi), or send `long`
    results as `VARIANT` (I4 when it fits, else R8 or Decimal), which VBScript can use but which
    loses the type for early-bound clients. Recommendation: keep `Int64` in early binding (VBScript

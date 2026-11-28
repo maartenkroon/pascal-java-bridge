@@ -9,7 +9,8 @@
 
   Types in a description: '' (void), 'I2', 'I4', 'I8', 'R4', 'R8', 'BOOL',
   'BSTR', 'VARIANT', 'DISPATCH', 'UNKNOWN', or the name of an interface in the
-  library.
+  library; 'VARIANT?' is an optional VARIANT parameter. Functions whose name
+  starts with '_' are hidden.
 }
 unit JavaBridgeAuto;
 
@@ -326,7 +327,9 @@ var
     Names: array of POleStr;
     NameStrs: array of UnicodeString;
     RetInner: TTypeDesc;
-    HasRet: Boolean;
+    HasRet, Opt: Boolean;
+    NOpt: Integer;
+    PType: string;
   begin
     CTI := FIntfs[Index].Create;
     for N := 0 to High(FIntfs[Index].Funcs) do
@@ -337,10 +340,21 @@ var
       SetLength(Elems, Total);
       SetLength(Inner, Total + 1);
       SetLength(Outer, Total + 1);
+      NOpt := 0;
       for P := 0 to High(F.ParamTypes) do
       begin
-        SetType(CTI, F.ParamTypes[P], Elems[P].tdesc, Inner[P]);
+        { 'VARIANT?': an optional VARIANT (missing: VT_ERROR, DISP_E_PARAMNOTFOUND) }
+        PType := F.ParamTypes[P];
+        Opt := (PType <> '') and (PType[Length(PType)] = '?');
+        if Opt then
+          SetLength(PType, Length(PType) - 1);
+        SetType(CTI, PType, Elems[P].tdesc, Inner[P]);
         Elems[P].paramdesc.wParamFlags := PARAMFLAG_FIN;
+        if Opt then
+        begin
+          Elems[P].paramdesc.wParamFlags := PARAMFLAG_FIN or PARAMFLAG_FOPT;
+          Inc(NOpt);
+        end;
       end;
       if HasRet then
       begin
@@ -369,6 +383,10 @@ var
       end;
       FD.callconv := CC_STDCALL;
       FD.cParams := Total;
+      FD.cParamsOpt := NOpt;
+      { names starting with '_' (_NewEnum, _Default) are hidden, as is customary }
+      if (F.Name <> '') and (F.Name[1] = '_') then
+        FD.wFuncFlags := $40;   { FUNCFLAG_FHIDDEN }
       if Total > 0 then
         FD.lprgelemdescParam := PElemDescList(@Elems[0]);
       FD.elemdescFunc.tdesc.vt := VT_HRESULT;

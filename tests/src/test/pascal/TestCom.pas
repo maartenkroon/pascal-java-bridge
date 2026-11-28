@@ -158,7 +158,7 @@ begin
 end;
 
 var
-  JVM, L, SB, M, T, F, R, Arr, E, Host, Fn: OleVariant;
+  JVM, L, SB, M, T, F, R, Arr, E, Host, Fn, St: OleVariant;
   Enum: IEnumVARIANT;
   Fetched: LongWord;
   Item: OleVariant;
@@ -265,6 +265,27 @@ begin
     Check(L.get(1) = 'y', 'DISPID_VALUE put -> set');
     Check(CallDispId(SB, DISPID_VALUE, DISPATCH_PROPERTYGET, []) = 'ab12.5truez',
       'DISPID_VALUE without arguments -> toString');
+    Check(CallDispId(L, DISPID_VALUE, DISPATCH_PROPERTYGET, []) = L.toString,
+      'DISPID_VALUE without arguments on a List -> toString (CStr still works late bound)');
+
+    WriteLn('Collections: Count and Item');
+    Check(L.Count = L.size, 'Count of a List');
+    Check(L.Item[1] = 'y', 'Item[index] of a List');
+    L.Item[1] := 'z';
+    Check(L.get(1) = 'z', 'Item[index] := x on a List (set)');
+    M := JVM.New('java.util.HashMap');
+    M.Item['k'] := 'v';
+    Check((M.get('k') = 'v') and (M.Count = 1), 'Item[key] := x on a Map (put), Count');
+    CallDispId(M, DISPID_VALUE, DISPATCH_PROPERTYPUT, ['n', 7]);
+    Check(M.Item['n'] = 7, 'DISPID_VALUE put on a Map -> put (map("n") = 7)');
+    Check(CallDispId(M, DISPID_VALUE, DISPATCH_PROPERTYGET, ['k']) = 'v', 'DISPID_VALUE get on a Map -> get(key)');
+    St := JVM.New('java.util.TreeSet');
+    St.add('b'); St.add('a');
+    Check((St.Count = 2) and (St.Item[0] = 'a'), 'Item[position] of a Set (iteration order)');
+    Check(RaisesOle('Item := on a Set', procedure begin St.Item[0] := 'c' end, 'no positions'),
+      'Item := on a Set: error');
+    Check(RaisesOle('Item out of range', procedure begin Arr := L.Item[99] end, 'IndexOutOfBoundsException'),
+      'Item out of range: Java exception');
     L := JVM.New('java.util.ArrayList');
     L.add(1); L.add(2); L.add(3);
     E := CallDispId(L, DISPID_NEWENUM, DISPATCH_METHOD or DISPATCH_PROPERTYGET, []);

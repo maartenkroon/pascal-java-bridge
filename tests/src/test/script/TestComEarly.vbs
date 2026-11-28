@@ -36,7 +36,14 @@ For Each item In l
   sum = sum + item
 Next
 Call Check(sum = 6, "For Each (_NewEnum)")
-Call Check(CStr(l) = "[1, 2, 3]", "default member is toString")
+Call Check(CStr(l) = "[1, 2, 3]", "default member without a key is toString")
+Call Check(l(0) = 1 And l.Count = 3 And l.Item(2) = 3, "l(0), Count, Item")
+l(1) = 20
+Call Check(l.get(1) = 20, "l(1) = x (set)")
+l(1) = 2
+Dim m : Set m = e.HashMap.New()
+m("k") = "v"
+Call Check(m("k") = "v" And m.Count = 1, "m(""k"") = v (put)")
 Call Check(l.get(2) = 3, "VARIANT result")
 On Error Resume Next
 t.fail "boom"

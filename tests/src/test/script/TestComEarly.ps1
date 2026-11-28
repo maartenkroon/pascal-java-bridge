@@ -92,6 +92,12 @@ public static class PjbEarly {
         IJHashMapDisp m = e.HashMap.New();
         m.put("k", 42);
         check((int)m.@get("k") == 42, "HashMap with VARIANTs");
+        // the default member (DISPID 0) is an indexer; Count and Item on collections
+        m["n"] = "x";
+        check((string)m["n"] == "x" && m.Count == 2 && (int)m.get_Item("k") == 42, "map[key] = v (put), Count, Item");
+        check((string)l[1] == "b" && l.Count == 2, "list[index], Count");
+        l[1] = "c";
+        check((string)l.@get(1) == "c", "list[index] = v (set)");
         try { t.fail("boom"); check(false, "exception"); }
         catch (System.Runtime.InteropServices.COMException ex) { check(ex.Message.Contains("boom"), "Java exception -> COMException"); }
 

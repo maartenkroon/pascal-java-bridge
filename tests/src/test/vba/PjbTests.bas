@@ -22,6 +22,7 @@ Public Function PjbRunTests(ByVal classPath As String, ByVal jvmPath As String) 
     Dim t As JDemo.IJTortureDisp
     Dim b As JDemo.IJBaseDisp
     Dim al As JDemo.IJArrayListDisp
+    Dim mp As JDemo.IJHashMapDisp
     Dim li As JDemo.IJListDisp
     Dim host As JDemo.IJCallbackHostDisp
     Dim o As Object
@@ -70,7 +71,14 @@ Public Function PjbRunTests(ByVal classPath As String, ByVal jvmPath As String) 
         sum = sum + item
     Next
     Check sum = 6, "For Each (_NewEnum)"
-    Check CStr(al) = "[1, 2, 3]", "default member is toString"
+    Check CStr(al) = "[1, 2, 3]", "default member without a key is toString"
+    Check al(0) = 1 And al.Count = 3 And al.Item(2) = 3, "al(0), Count, Item (early bound)"
+    al(1) = 20
+    Check al.get(1) = 20, "al(1) = x (set)"
+    al(1) = 2
+    Set mp = e.HashMap.New
+    mp("k") = "v"
+    Check mp("k") = "v" And mp.Count = 1, "mp(""k"") = v (put)"
     Set li = al
     Check li.size = 3 And li.indexOf(2) = 1, "ArrayList as IJListDisp (Set li = al)"
 
