@@ -484,6 +484,41 @@ How calls work:
 `TJavaDispatch.Create(obj)` wraps an existing `IJavaObject` (such as a generated wrapper) for COM,
 and `JavaToVariant` / `JavaFromVariant` do the conversions above.
 
+### Server settings file
+
+A COM server reads `<server>.ini` next to its DLL (`PascalJavaBridgeCom.ini`,
+`JDemoComServer.ini`) when it starts the JVM, whether through `Start` or on first use. With it,
+clients need no set-up at all:
+
+```ini
+; PascalJavaBridgeCom.ini
+[Java]
+JavaHome=C:\Program Files\Java\jdk-25      ; or JvmPath=C:\...\bin\server\jvm.dll
+[ClassPath]
+classes                                   ; one entry per line, relative to the DLL's folder
+lib\*.jar                                 ; '*' or '*.jar': all jars of that folder, by name
+%APPDATA%\MyApp\plugins\*.jar
+[Options]
+-Xmx512m                                  ; one JVM option per line
+-Dfile.encoding=UTF-8
+```
+
+```vb
+Set jvm = CreateObject("PascalJavaBridge.JVM")
+Set list = jvm.New("com.example.Thing")   ' starts the JVM as the file says
+```
+
+* `jvm.dll`: the client's `JvmPath` if it set one, else the file's (`JvmPath`, or `JavaHome`
+  plus `bin\server\jvm.dll`), else `JAVA_HOME`'s.
+* Class path: `Start`'s class path first, then the file's `[ClassPath]`, then (for a server made
+  from Maven artifacts) the jars in `lib` next to the DLL.
+* Options: the file's first, then `Start`'s, so a client's option wins where the JVM takes the
+  last one (`-D`, `-Xmx`).
+* `%VARIABLES%` are expanded; lines starting with `;` or `#` are comments. An unknown section or
+  key is an error with the file name and line, reported to the client as a COM error.
+* Code that links the COM units into a program, not a DLL, reads `<program>.ini` next to the
+  program. `JavaComSettings` returns what the file says, and `JavaComSettingsFile` returns its name.
+
 ## COM Automation, early binding (generated, Delphi)
 
 With `--com` (Maven: `<com>true</com>`), the generator also writes `<unit>Com.pas` and
@@ -594,6 +629,10 @@ MsgBox m.SystemStreamLog.New().isInfoEnabled()   ' starts the JVM with lib\*.jar
 comes first, then the jars from `lib`. "Next to the DLL" is the server DLL's own folder, not the
 host program's (Excel, `cscript`).
 
+Every generated server, made from artifacts or not, also reads its
+[settings file](#server-settings-file) `<unit>ComServer.ini`: the JVM, more class path entries
+(they come before `lib`'s jars), and JVM options.
+
 ## Runtime notes
 
 * **FPU exceptions**: the JVM requires masked floating point exceptions. `JavaStartVM` masks
@@ -640,7 +679,9 @@ either, so untick it while you're hunting one.
   `org.apache.maven:maven-plugin-api:3.8.1` and its 12 jars) passes with FPC and Delphi.
   `TestArtifactsCom` (Delphi) loads that unit's COM server DLL from its folder (no registration)
   and finds the jars through the `lib` folder next to it: once without `Start` (5 tests), once
-  with `Start('', options)` (6 tests).
+  with `Start('', options)` (6 tests). `TestComConfig` (Delphi) tests the
+  [settings file](#server-settings-file), with `JAVA_HOME` removed: late bound without `Start`,
+  and early bound with `Start('', options)` (11 tests each).
 * Tested with **Delphi 11** (dcc64) on Windows x64 and **JDK 25**: the same 75 tests pass, with
   `-Xcheck:jni`, in both layouts. Run them with `mvn verify -Ddcc.executable=dcc64` (profile
   `delphi-tests`).

@@ -63,7 +63,8 @@ final class ComGenerator {
             "widestring", "wordbool", "idispatch", "iunknown", "itypelib", "tguid", "winapi", "activex",
             "syncobjs", "tcriticalsection", "lr", "lb", "lt", "lc", "lv", "javacomimplementtyped",
             "javacomtypedtarget", "tjavadispatchfunc", "jvalue", "jarray", "jobject", "jclass", "atarget", "aindex",
-            "javacomcacheintf", "jrcomlibdir",
+            "javacomcacheintf", "jrcomlibdir", "tjavacomsettings", "javacomsettings", "javacomsettingsfile",
+            "javacomstartvm",
             "aargs");
 
     enum Kind { METHOD, GET, PUT }

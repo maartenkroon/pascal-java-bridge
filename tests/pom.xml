@@ -612,6 +612,71 @@
                 </configuration>
               </execution>
               <execution>
+                <!-- the COM servers' settings file: TestComConfig writes TestComConfig.ini next
+                     to itself and removes JAVA_HOME, so JVM, class path and options can only
+                     come from that file -->
+                <id>dcc-compile-com-config</id>
+                <phase>test-compile</phase>
+                <goals>
+                  <goal>exec</goal>
+                </goals>
+                <configuration>
+                  <executable>${dcc.executable}</executable>
+                  <workingDirectory>${delphi.dir}/config</workingDirectory>
+                  <arguments>
+                    <argument>-B</argument>
+                    <argument>-Q</argument>
+                    <argument>-NSSystem</argument>
+                    <argument>-NU${delphi.dir}/config</argument>
+                    <argument>-E${delphi.dir}/config</argument>
+                    <argument>-U${pascal.generated.dir}</argument>
+                    <argument>${project.basedir}/src/test/pascal/TestComConfig.pas</argument>
+                  </arguments>
+                </configuration>
+              </execution>
+              <execution>
+                <id>delphi-test-com-config-late</id>
+                <phase>test</phase>
+                <goals>
+                  <goal>exec</goal>
+                </goals>
+                <configuration>
+                  <skip>${skipTests}</skip>
+                  <executable>${delphi.dir}/config/TestComConfig.exe</executable>
+                  <arguments>
+                    <argument>late</argument>
+                    <argument>--javahome</argument>
+                    <argument>${java.home}</argument>
+                    <argument>--classes</argument>
+                    <argument>${project.build.outputDirectory}</argument>
+                    <argument>--lib</argument>
+                    <argument>${pascal.generated.art.dir}/lib</argument>
+                    <argument>--checkjni</argument>
+                  </arguments>
+                </configuration>
+              </execution>
+              <execution>
+                <id>delphi-test-com-config-generated</id>
+                <phase>test</phase>
+                <goals>
+                  <goal>exec</goal>
+                </goals>
+                <configuration>
+                  <skip>${skipTests}</skip>
+                  <executable>${delphi.dir}/config/TestComConfig.exe</executable>
+                  <arguments>
+                    <argument>generated</argument>
+                    <argument>--javahome</argument>
+                    <argument>${java.home}</argument>
+                    <argument>--classes</argument>
+                    <argument>${project.build.outputDirectory}</argument>
+                    <argument>--lib</argument>
+                    <argument>${pascal.generated.art.dir}/lib</argument>
+                    <argument>--checkjni</argument>
+                  </arguments>
+                </configuration>
+              </execution>
+              <execution>
                 <id>dcc-compile-com-early-per-package</id>
                 <phase>test-compile</phase>
                 <goals>

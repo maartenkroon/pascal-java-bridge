@@ -312,9 +312,27 @@ generator's `--artifact` / `<artifacts>` copies the jars to a `lib` folder and d
 is linked into (`GetModuleName(HInstance)`: the server DLL, not Excel). So a class used before
 `Start` starts the JVM with those jars, and `Start(classPath, options)` puts its own class path
 in front of them. Tested by `TestArtifactsCom` (DLL loaded from its folder through
-`DllGetClassObject`, the test program elsewhere): both ways pass. Still open from 3a: the
-configuration file (JVM path, options, class path for servers not made from artifacts, such as
-`JDemo` and the late-bound `PascalJavaBridge.JVM`), the JVM lookup order and the bitness check.
+`DllGetClassObject`, the test program elsewhere): both ways pass.
+
+**Progress (2026-11-28): the configuration file.** Every COM JVM start goes through
+`JavaComStartVM` in `JavaBridgeCom`, for both the late-bound server and the generated ones. That
+covers `Start` and the start on first use. It reads `<module>.ini` next to the server DLL, or next
+to the program when the COM units are linked into one. The format is `.ini` (decision 5):
+- `[Java]` with `JavaHome` or `JvmPath`;
+- `[ClassPath]`, one entry per line, relative to the DLL's folder, with `*` / `*.jar` wildcards
+  expanded by name, because a JVM started through JNI doesn't expand them;
+- `[Options]`, one JVM option per line.
+
+`%VARIABLES%` are expanded. An unknown section or key is an error with the file and line, not a
+silent default. Order:
+- jvm.dll: the client's `JvmPath`, then the file, then `JAVA_HOME`;
+- class path: `Start`'s, then the file's, then an artifact server's `lib`;
+- options: the file's, then `Start`'s, so the client wins for `-D` / `-X`.
+
+`Required` was left out: a missing file simply means no settings. Tested by `TestComConfig`
+(Delphi, `JAVA_HOME` removed), late bound without `Start` and early bound with `Start` plus
+options of its own, and by error cases. Still open from 3a: the registry as a last JVM lookup and
+the bitness check.
 
 Found on the way: with two or more extra interfaces (see "All wrapped interfaces"), an Auto class
 got field, getter, field, getter, and Delphi rejects a field after a method (E2169). The fields now

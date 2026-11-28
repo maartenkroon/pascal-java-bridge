@@ -153,8 +153,9 @@ procedure JavaUnregisterTypeLib(const LibID: TGUID; PerUser: Boolean);
 function JrComChar(const S: WideString): WideChar;
 
 { Starts the JVM unless it runs: class path, then options (strings or arrays
-  of strings). LibClassPath (the jars of a lib folder, see JrComLibDir) is
-  added after ClassPath. False if it was already running. }
+  of strings). The settings of <server>.ini (JavaComSettings) and then
+  LibClassPath (the jars of a lib folder, see JrComLibDir) are added, through
+  JavaComStartVM. False if it was already running. }
 function JrComStart(const JvmPath: string; const ClassPath: WideString;
   const Options: OleVariant; const LibClassPath: string = ''): Boolean;
 { Starts the JVM unless it runs, with LibClassPath as class path and no options. }
@@ -970,31 +971,19 @@ function JrComStart(const JvmPath: string; const ClassPath: WideString;
   const Options: OleVariant; const LibClassPath: string): Boolean;
 var
   Opts: TArray<string>;
-  CP: string;
 begin
   if JavaVMRunning then
     Exit(False);
-  CP := string(ClassPath);
-  if (CP <> '') and (LibClassPath <> '') then
-    CP := CP + ';' + LibClassPath
-  else if CP = '' then
-    CP := LibClassPath;
   Opts := nil;
-  if CP <> '' then
-    Opts := ['-Djava.class.path=' + CP];
   AddOptions(Options, Opts);
-  JavaStartVM(JvmPath, Opts);
-  Result := True;
+  { with the settings of <server>.ini (JavaComSettings) }
+  Result := JavaComStartVM(JvmPath, string(ClassPath), Opts, LibClassPath);
 end;
 
 procedure JrComEnsureVM(const JvmPath: string; const LibClassPath: string);
 begin
-  if JavaVMRunning then
-    Exit;
-  if LibClassPath <> '' then
-    JavaStartVM(JvmPath, ['-Djava.class.path=' + LibClassPath])
-  else
-    JavaStartVM(JvmPath, []);
+  if not JavaVMRunning then
+    JavaComStartVM(JvmPath, '', [], LibClassPath);
 end;
 
 function JrComLibDir: string;

@@ -126,6 +126,11 @@ mvn -B verify                                                              # Jav
   `LoadLibrary` + `DllGetClassObject` (no registration), without and with `Start`. A COM unit made
   from artifacts passes `<unit>ClassPath(JrComLibDir)` to `JrComStart`/`JrComEnsureVM`;
   `JrComLibDir` uses `GetModuleName(HInstance)` (the DLL, not the host's `ParamStr(0)`).
+  Every COM JVM start (late-bound `Start` and `EnsureVM`, generated `JrComStart`/`JrComEnsureVM`)
+  goes through `JavaComStartVM` in `JavaBridgeCom`, which reads `<module>.ini` next to the module
+  (`JavaComSettings`: [Java] JavaHome/JvmPath, [ClassPath] with `*.jar` wildcards, [Options];
+  unknown names are errors). Order: client class path, file, lib; file options, then the
+  client's. `TestComConfig.pas` writes its own `TestComConfig.ini` and removes `JAVA_HOME`.
 
 ## Generated code model (keep these invariants)
 

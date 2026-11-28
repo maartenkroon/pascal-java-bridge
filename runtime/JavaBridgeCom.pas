@@ -89,13 +89,46 @@ function JavaComImplementTyped(const IfaceName: UnicodeString; const Com: IUnkno
   thread and releasing pending objects. }
 function JavaComTypedTarget(const ATarget: IInterface; const IfaceName: UnicodeString): Pointer;
 
+{ Settings of a COM server: the file <module>.ini next to the module this unit
+  is linked into (the server DLL, e.g. PascalJavaBridgeCom.ini next to
+  PascalJavaBridgeCom.dll, or the program). Read each time a JVM is started.
+
+    [Java]
+    JavaHome=C:\Program Files\Java\jdk-25    (or JvmPath=...\bin\server\jvm.dll)
+    [ClassPath]
+    classes                    one entry per line, relative to the module's folder
+    lib\*.jar                  '*' or '*.jar': all jars in that folder, by name
+    [Options]
+    -Xmx512m                   one JVM option per line
+
+  Lines starting with ';' or '#' are comments; %VARIABLES% are expanded. An
+  unknown section or key raises EJavaError with the file and line. }
+type
+  TJavaComSettings = record
+    FileName: string;          { '' when there is no file }
+    JvmPath: string;           { from JvmPath, or JavaHome + bin\server\jvm.dll }
+    ClassPath: string;         { the [ClassPath] entries, absolute, ';'-separated }
+    Options: TArray<string>;   { the [Options] lines }
+  end;
+
+function JavaComSettingsFile: string;
+function JavaComSettings: TJavaComSettings;
+
+{ Starts the JVM for a COM server unless it runs. jvm.dll: JvmPath (set by the
+  client), else the settings', else JAVA_HOME's. Class path: ClassPath (the
+  client's), the settings' [ClassPath], then ExtraClassPath (e.g. a lib folder).
+  Options: the settings' [Options], then Options (the client's, so they win).
+  False if it was already running. }
+function JavaComStartVM(const JvmPath, ClassPath: string; const Options: array of string;
+  const ExtraClassPath: string = ''): Boolean;
+
 { An IEnumVARIANT over an Iterable, Iterator, Enumeration, Map or array. }
 function JavaComEnum(const Obj: IJavaObject): IUnknown;
 
 implementation
 
 uses
-  System.Win.ComObj;
+  System.Win.ComObj, System.Classes, System.IOUtils;
 
 {$I JavaBridgeDynamic.inc}
 
@@ -177,10 +210,179 @@ begin
   end;
 end;
 
+{ ---------------------------------------------------------------------------
+  Settings file and JVM start
+  --------------------------------------------------------------------------- }
+
+function ModuleDir: string;
+begin
+  Result := ExtractFilePath(GetModuleName(HInstance));
+end;
+
+function JavaComSettingsFile: string;
+begin
+  Result := ChangeFileExt(GetModuleName(HInstance), '.ini');
+end;
+
+function ExpandEnv(const S: string): string;
+var
+  N: DWORD;
+begin
+  Result := S;
+  if Pos('%', S) = 0 then
+    Exit;
+  N := ExpandEnvironmentStrings(PChar(S), nil, 0);
+  if N = 0 then
+    Exit;
+  SetLength(Result, N);
+  ExpandEnvironmentStrings(PChar(S), PChar(Result), N);
+  SetLength(Result, N - 1);
+end;
+
+function ResolvePath(const P: string): string;
+begin
+  Result := ExpandEnv(P);
+  if IsRelativePath(Result) then
+    Result := ExpandFileName(ModuleDir + Result);
+end;
+
+function JavaComSettings: TJavaComSettings;
+var
+  Lines, Jars: TStringList;
+  I: Integer;
+  L, Section, Key, Val, Home, Name: string;
+  P: Integer;
+
+  procedure Bad(const Msg: string);
+  begin
+    raise EJavaError.CreateFmt('%s, line %d: %s', [Result.FileName, I + 1, Msg]);
+  end;
+
+  procedure AddEntry(const Entry: string);
+  var
+    Dir, F: string;
+  begin
+    Name := ExtractFileName(Entry);
+    if SameText(Name, '*') or SameText(Name, '*.jar') then
+    begin
+      Dir := ExtractFilePath(Entry);
+      if not DirectoryExists(Dir) then
+        Bad('no folder ' + Dir);
+      Jars.Clear;
+      for F in TDirectory.GetFiles(Dir, '*.jar') do
+        Jars.Add(F);
+      Jars.Sort;
+      for F in Jars do
+      begin
+        if Result.ClassPath <> '' then
+          Result.ClassPath := Result.ClassPath + ';';
+        Result.ClassPath := Result.ClassPath + F;
+      end;
+    end
+    else
+    begin
+      if Result.ClassPath <> '' then
+        Result.ClassPath := Result.ClassPath + ';';
+      Result.ClassPath := Result.ClassPath + Entry;
+    end;
+  end;
+
+begin
+  Result.FileName := '';
+  Result.JvmPath := '';
+  Result.ClassPath := '';
+  Result.Options := nil;
+  if not FileExists(JavaComSettingsFile) then
+    Exit;
+  Result.FileName := JavaComSettingsFile;
+  Home := '';
+  Section := '';
+  Jars := TStringList.Create;
+  Lines := TStringList.Create;
+  try
+    Lines.LoadFromFile(Result.FileName, TEncoding.UTF8);
+    for I := 0 to Lines.Count - 1 do
+    begin
+      L := Trim(Lines[I]);
+      if (L = '') or CharInSet(L[1], [';', '#']) then
+        Continue;
+      if (L[1] = '[') and (L[Length(L)] = ']') then
+      begin
+        Section := LowerCase(Trim(Copy(L, 2, Length(L) - 2)));
+        if (Section <> 'java') and (Section <> 'classpath') and (Section <> 'options') then
+          Bad('unknown section ' + L + ' (sections: [Java], [ClassPath], [Options])');
+      end
+      else if Section = 'java' then
+      begin
+        P := Pos('=', L);
+        if P = 0 then
+          Bad('expected key=value');
+        Key := LowerCase(Trim(Copy(L, 1, P - 1)));
+        Val := Trim(Copy(L, P + 1, MaxInt));
+        if Key = 'jvmpath' then
+          Result.JvmPath := ResolvePath(Val)
+        else if Key = 'javahome' then
+          Home := ResolvePath(Val)
+        else
+          Bad('unknown key ' + Copy(L, 1, P - 1) + ' (keys: JavaHome, JvmPath)');
+      end
+      else if Section = 'classpath' then
+        AddEntry(ResolvePath(L))
+      else if Section = 'options' then
+        Result.Options := Result.Options + [ExpandEnv(L)]
+      else
+        Bad('line outside a section');
+    end;
+  finally
+    Lines.Free;
+    Jars.Free;
+  end;
+  if (Result.JvmPath = '') and (Home <> '') then
+    Result.JvmPath := IncludeTrailingPathDelimiter(Home) + 'bin\server\jvm.dll';
+end;
+
+function JavaComStartVM(const JvmPath, ClassPath: string; const Options: array of string;
+  const ExtraClassPath: string): Boolean;
+var
+  S: TJavaComSettings;
+  Path, CP: string;
+  Opts: TArray<string>;
+  I: Integer;
+
+  procedure Add(const P: string);
+  begin
+    if P = '' then
+      Exit;
+    if CP <> '' then
+      CP := CP + ';';
+    CP := CP + P;
+  end;
+
+begin
+  if JavaVMRunning then
+    Exit(False);
+  S := JavaComSettings;
+  Path := JvmPath;
+  if Path = '' then
+    Path := S.JvmPath;
+  CP := '';
+  Add(ClassPath);
+  Add(S.ClassPath);
+  Add(ExtraClassPath);
+  Opts := nil;
+  if CP <> '' then
+    Opts := ['-Djava.class.path=' + CP];
+  Opts := Opts + S.Options;
+  for I := 0 to High(Options) do
+    Opts := Opts + [Options[I]];
+  JavaStartVM(Path, Opts);
+  Result := True;
+end;
+
 procedure EnsureVM;
 begin
   if not JavaVMRunning then
-    JavaStartVM('', []);
+    JavaComStartVM('', '', []);
 end;
 
 function JV(O: jobject): jvalue; inline;
@@ -1033,12 +1235,12 @@ begin
           else
           begin
             Opts := nil;
-            if (Length(Args) > 0) and not VarIsArray(Args[0]) and (VarToStr(Args[0]) <> '') then
-              Opts := ['-Djava.class.path=' + VarToStr(Args[0])];
             for I := 1 to High(Args) do
               AddOptions(Args[I], Opts);
-            JavaStartVM(FJvmPath, Opts);
-            V := True;
+            if (Length(Args) > 0) and not VarIsArray(Args[0]) then
+              V := JavaComStartVM(FJvmPath, VarToStr(Args[0]), Opts)
+            else
+              V := JavaComStartVM(FJvmPath, '', Opts);
           end;
         end;
       ID_RUNNING:
