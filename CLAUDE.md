@@ -121,6 +121,11 @@ mvn -B verify                                                              # Jav
   `maven-artifact` from `org.apache.maven:maven-plugin-api:3.8.1` (in the local repository
   because the plugin module compiles against it, so no network is needed), with
   `<includes combine.self="override"/>`; the JVM's class path is only `JMavenApiClassPath`.
+  That execution also has `<com>true</com>`: `JMavenApiComServer.dll` is built into the generated
+  folder next to `lib`, and `TestArtifactsCom.pas` (Delphi, run from another folder) loads it with
+  `LoadLibrary` + `DllGetClassObject` (no registration), without and with `Start`. A COM unit made
+  from artifacts passes `<unit>ClassPath(JrComLibDir)` to `JrComStart`/`JrComEnsureVM`;
+  `JrComLibDir` uses `GetModuleName(HInstance)` (the DLL, not the host's `ParamStr(0)`).
 
 ## Generated code model (keep these invariants)
 

@@ -153,11 +153,15 @@ procedure JavaUnregisterTypeLib(const LibID: TGUID; PerUser: Boolean);
 function JrComChar(const S: WideString): WideChar;
 
 { Starts the JVM unless it runs: class path, then options (strings or arrays
-  of strings). False if it was already running. }
+  of strings). LibClassPath (the jars of a lib folder, see JrComLibDir) is
+  added after ClassPath. False if it was already running. }
 function JrComStart(const JvmPath: string; const ClassPath: WideString;
-  const Options: OleVariant): Boolean;
-{ Starts the JVM without options unless it runs. }
-procedure JrComEnsureVM(const JvmPath: string);
+  const Options: OleVariant; const LibClassPath: string = ''): Boolean;
+{ Starts the JVM unless it runs, with LibClassPath as class path and no options. }
+procedure JrComEnsureVM(const JvmPath: string; const LibClassPath: string = '');
+{ The folder lib next to the module this code is linked into: next to the COM
+  server DLL (not the host program, e.g. Excel), or next to the program. }
+function JrComLibDir: string;
 
 type
   TJavaComCreateFunc = function: IDispatch;
@@ -963,24 +967,40 @@ begin
 end;
 
 function JrComStart(const JvmPath: string; const ClassPath: WideString;
-  const Options: OleVariant): Boolean;
+  const Options: OleVariant; const LibClassPath: string): Boolean;
 var
   Opts: TArray<string>;
+  CP: string;
 begin
   if JavaVMRunning then
     Exit(False);
+  CP := string(ClassPath);
+  if (CP <> '') and (LibClassPath <> '') then
+    CP := CP + ';' + LibClassPath
+  else if CP = '' then
+    CP := LibClassPath;
   Opts := nil;
-  if ClassPath <> '' then
-    Opts := ['-Djava.class.path=' + string(ClassPath)];
+  if CP <> '' then
+    Opts := ['-Djava.class.path=' + CP];
   AddOptions(Options, Opts);
   JavaStartVM(JvmPath, Opts);
   Result := True;
 end;
 
-procedure JrComEnsureVM(const JvmPath: string);
+procedure JrComEnsureVM(const JvmPath: string; const LibClassPath: string);
 begin
-  if not JavaVMRunning then
+  if JavaVMRunning then
+    Exit;
+  if LibClassPath <> '' then
+    JavaStartVM(JvmPath, ['-Djava.class.path=' + LibClassPath])
+  else
     JavaStartVM(JvmPath, []);
+end;
+
+function JrComLibDir: string;
+begin
+  { HInstance: the DLL when this unit is linked into a COM server }
+  Result := ExtractFilePath(GetModuleName(HInstance)) + 'lib';
 end;
 
 { ---------------------------------------------------------------------------

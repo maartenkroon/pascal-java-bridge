@@ -305,6 +305,21 @@ most likely first failure.
 - Tests: a server copy with an `.ini` in a temporary directory; VBScript calls `jdemo.Greeter`
   without `Start`.
 
+**Progress (2026-11-28): the class path part, for servers made from Maven artifacts.** The
+generator's `--artifact` / `<artifacts>` copies the jars to a `lib` folder and declares
+`<unit>ClassPath(Dir)`. A COM unit made from artifacts passes `<unit>ClassPath(JrComLibDir)` to
+`JrComStart` and `JrComEnsureVM`. `JrComLibDir` is the `lib` folder next to the module the code
+is linked into (`GetModuleName(HInstance)`: the server DLL, not Excel). So a class used before
+`Start` starts the JVM with those jars, and `Start(classPath, options)` puts its own class path
+in front of them. Tested by `TestArtifactsCom` (DLL loaded from its folder through
+`DllGetClassObject`, the test program elsewhere): both ways pass. Still open from 3a: the
+configuration file (JVM path, options, class path for servers not made from artifacts, such as
+`JDemo` and the late-bound `PascalJavaBridge.JVM`), the JVM lookup order and the bitness check.
+
+Found on the way: with two or more extra interfaces (see "All wrapped interfaces"), an Auto class
+got field, getter, field, getter, and Delphi rejects a field after a method (E2169). The fields now
+come first. `JDemo` has at most one extra interface per class, so its tests hadn't hit it.
+
 ### 3b. Java collections as COM collections
 
 VBA and VB6 code expects `list(0)`, `list.Count` and `map("key")`. Now a `List` result has `size`,

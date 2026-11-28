@@ -131,6 +131,9 @@
                     <artifact>org.apache.maven:maven-plugin-api:3.8.1</artifact>
                   </artifacts>
                   <outputDirectory>${pascal.generated.art.dir}</outputDirectory>
+                  <!-- also JMavenApiCom.pas and JMavenApiComServer.dpr: the server takes its
+                       class path from the lib folder next to its DLL -->
+                  <com>true</com>
                 </configuration>
               </execution>
             </executions>
@@ -523,6 +526,85 @@
                     <argument>--checkjni</argument>
                     <argument>--lib</argument>
                     <argument>${pascal.generated.art.dir}/lib</argument>
+                  </arguments>
+                  <environmentVariables>
+                    <JAVA_HOME>${java.home}</JAVA_HOME>
+                  </environmentVariables>
+                </configuration>
+              </execution>
+              <execution>
+                <!-- the COM server of JMavenApi, built next to its lib folder -->
+                <id>dcc-compile-artifact-com-server</id>
+                <phase>test-compile</phase>
+                <goals>
+                  <goal>exec</goal>
+                </goals>
+                <configuration>
+                  <executable>${dcc.executable}</executable>
+                  <workingDirectory>${delphi.dir}/artifact-comserver</workingDirectory>
+                  <arguments>
+                    <argument>-B</argument>
+                    <argument>-Q</argument>
+                    <argument>-NSSystem</argument>
+                    <argument>-NU${delphi.dir}/artifact-comserver</argument>
+                    <argument>-E${pascal.generated.art.dir}</argument>
+                    <argument>-U${pascal.generated.art.dir}</argument>
+                    <argument>-I${pascal.generated.art.dir}</argument>
+                    <argument>${pascal.generated.art.dir}/JMavenApiComServer.dpr</argument>
+                  </arguments>
+                </configuration>
+              </execution>
+              <execution>
+                <id>dcc-compile-artifact-com</id>
+                <phase>test-compile</phase>
+                <goals>
+                  <goal>exec</goal>
+                </goals>
+                <configuration>
+                  <executable>${dcc.executable}</executable>
+                  <workingDirectory>${delphi.dir}/artifact</workingDirectory>
+                  <arguments>
+                    <argument>-B</argument>
+                    <argument>-Q</argument>
+                    <argument>-NSSystem</argument>
+                    <argument>-NU${delphi.dir}/artifact</argument>
+                    <argument>-E${delphi.dir}/artifact</argument>
+                    <argument>-U${pascal.generated.art.dir}</argument>
+                    <argument>${project.basedir}/src/test/pascal/TestArtifactsCom.pas</argument>
+                  </arguments>
+                </configuration>
+              </execution>
+              <execution>
+                <!-- a class used before Start: the server starts the JVM with its lib jars -->
+                <id>delphi-test-artifact-com-auto</id>
+                <phase>test</phase>
+                <goals>
+                  <goal>exec</goal>
+                </goals>
+                <configuration>
+                  <skip>${skipTests}</skip>
+                  <executable>${delphi.dir}/artifact/TestArtifactsCom.exe</executable>
+                  <arguments>
+                    <argument>${pascal.generated.art.dir}/JMavenApiComServer.dll</argument>
+                  </arguments>
+                  <environmentVariables>
+                    <JAVA_HOME>${java.home}</JAVA_HOME>
+                  </environmentVariables>
+                </configuration>
+              </execution>
+              <execution>
+                <!-- Start with an empty class path and options: the lib jars are still there -->
+                <id>delphi-test-artifact-com-start</id>
+                <phase>test</phase>
+                <goals>
+                  <goal>exec</goal>
+                </goals>
+                <configuration>
+                  <skip>${skipTests}</skip>
+                  <executable>${delphi.dir}/artifact/TestArtifactsCom.exe</executable>
+                  <arguments>
+                    <argument>${pascal.generated.art.dir}/JMavenApiComServer.dll</argument>
+                    <argument>--start</argument>
                   </arguments>
                   <environmentVariables>
                     <JAVA_HOME>${java.home}</JAVA_HOME>

@@ -201,6 +201,8 @@ WriteLn(TJWordUtils.capitalize('hello pascal world'));   { Hello Pascal World }
   folder `lib` next to the program (`ParamStr(0)`), which is where the jars go when you deploy it.
   A `lib\*` wildcard would not work: that is expanded by `java.exe`, not by a JVM that a Pascal
   program loads. `--no-lib` copies nothing and leaves the function out.
+* With `--com`, the generated COM server takes the same jars from the folder `lib` next to its
+  DLL, see [early binding](#com-automation-early-binding-generated-delphi).
 * Shipping the jars with a program falls under each library's own license.
 
 With Maven, list the artifacts in the plugin configuration; `includes` can then be left out:
@@ -577,6 +579,21 @@ regsvr32 /n /i:user JDemoComServer.dll
 
 GUIDs are name-based (unit and class names), so they stay the same across regenerations.
 
+**Servers for Maven artifacts.** When the unit was made from Maven artifacts (`--artifact`,
+`<artifacts>`), the server's class path is the jars in the folder `lib` next to the DLL, in the
+order of `<unit>.classpath`. Put the generator's `lib` folder there, for example by building the
+DLL into the output directory (`dcc64 -E<out> ...`). A client then needs neither a class path
+nor `Start`:
+
+```vb
+Set m = CreateObject("PascalJavaBridge.JMavenApi")
+MsgBox m.SystemStreamLog.New().isInfoEnabled()   ' starts the JVM with lib\*.jar
+```
+
+`Start(classPath, options)` still works, for JVM options or classes of your own: its class path
+comes first, then the jars from `lib`. "Next to the DLL" is the server DLL's own folder, not the
+host program's (Excel, `cscript`).
+
 ## Runtime notes
 
 * **FPU exceptions**: the JVM requires masked floating point exceptions. `JavaStartVM` masks
@@ -621,6 +638,9 @@ either, so untick it while you're hunting one.
   * a 123-type JDK binding (42k lines, 67 callback interfaces) compiles without warnings
 * The Maven artifact test (`TestArtifacts`, 4 tests: a unit from
   `org.apache.maven:maven-plugin-api:3.8.1` and its 12 jars) passes with FPC and Delphi.
+  `TestArtifactsCom` (Delphi) loads that unit's COM server DLL from its folder (no registration)
+  and finds the jars through the `lib` folder next to it: once without `Start` (5 tests), once
+  with `Start('', options)` (6 tests).
 * Tested with **Delphi 11** (dcc64) on Windows x64 and **JDK 25**: the same 75 tests pass, with
   `-Xcheck:jni`, in both layouts. Run them with `mvn verify -Ddcc.executable=dcc64` (profile
   `delphi-tests`).

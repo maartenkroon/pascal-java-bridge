@@ -63,7 +63,7 @@ final class ComGenerator {
             "widestring", "wordbool", "idispatch", "iunknown", "itypelib", "tguid", "winapi", "activex",
             "syncobjs", "tcriticalsection", "lr", "lb", "lt", "lc", "lv", "javacomimplementtyped",
             "javacomtypedtarget", "tjavadispatchfunc", "jvalue", "jarray", "jobject", "jclass", "atarget", "aindex",
-            "javacomcacheintf",
+            "javacomcacheintf", "jrcomlibdir",
             "aargs");
 
     enum Kind { METHOD, GET, PUT }
@@ -233,7 +233,10 @@ final class ComGenerator {
         start.params.add(new CType("WideString", "BSTR", String.class, null));
         start.params.add(new CType("OleVariant", "VARIANT", Object.class, null));
         start.ret = new CType("WordBool", "BOOL", boolean.class, null);
-        start.special = "  Result := JrComStart(FJvmPath, p0, p1);\n";
+        // a unit made from Maven artifacts: their jars, in lib next to the server DLL, are always
+        // on the class path (after Start's own), also when a class is used without Start
+        String lib = g.classPathFn == null ? "" : ", " + g.classPathFn + "(JrComLibDir)";
+        start.special = "  Result := JrComStart(FJvmPath, p0, p1" + lib + ");\n";
         Func running = func(et.claimProperty("Running"), Kind.GET);
         running.ret = new CType("WordBool", "BOOL", boolean.class, null);
         running.special = "  Result := JavaVMRunning;\n";
@@ -252,7 +255,7 @@ final class ComGenerator {
             Func f = func(et.claimProperty(t.base), Kind.GET);
             f.dispId = et.nextDispId++;
             f.ret = new CType(clsIntf.get(t), clsIntf.get(t), null, null);
-            f.special = "  JrComEnsureVM(FJvmPath);\n  Result := " + clsAuto.get(t) + ".Create(nil, "
+            f.special = "  JrComEnsureVM(FJvmPath" + lib + ");\n  Result := " + clsAuto.get(t) + ".Create(nil, "
                     + clsIntf.get(t) + ", " + typeLibFn + ");\n";
             entry.add(f);
             entryType.put(f, t);
@@ -775,14 +778,14 @@ final class ComGenerator {
           .append(t.parent == null ? "TJavaAutoObject" : auto.get(t.parent)).append(", ").append(disp.get(t));
         for (Extra x : ex) sb.append(", ").append(disp.get(x.intf));
         sb.append(")\n");
-        boolean priv = false;
+        // all fields before the first method (Delphi: E2169 otherwise)
+        if (ex.stream().anyMatch(x -> x.getter != null)) sb.append("  private\n");
         for (Extra x : ex)
-            if (x.getter != null) {
-                if (!priv) sb.append("  private\n");
-                priv = true;
-                sb.append("    ").append(x.field).append(": ").append(x.intf.intf).append(";\n    function ")
-                  .append(x.getter).append(": ").append(x.intf.intf).append(";\n");
-            }
+            if (x.getter != null)
+                sb.append("    ").append(x.field).append(": ").append(x.intf.intf).append(";\n");
+        for (Extra x : ex)
+            if (x.getter != null)
+                sb.append("    function ").append(x.getter).append(": ").append(x.intf.intf).append(";\n");
         sb.append("  public\n");
         for (Func f : chain(t)) clause(sb, disp.get(t), f, f.cName);
         for (Extra x : ex) {
@@ -982,7 +985,10 @@ final class ComGenerator {
                 + "    regsvr32 " + lib + ".dll              all users (elevated prompt)\n"
                 + "    regsvr32 /n /i:user " + lib + ".dll   current user only\n"
                 + "    regsvr32 /u [/n /i:user] " + lib + ".dll\n"
-                + "  Registration also writes and registers " + lib + ".tlb next to the DLL. }\n"
+                + "  Registration also writes and registers " + lib + ".tlb next to the DLL."
+                + (g.classPathFn == null ? "" : "\n  The Java classes come from the jars in the folder lib next to the DLL: copy the\n"
+                        + "  generator's lib folder there (" + unit + ".classpath lists the jars).")
+                + " }\n"
                 + "library " + lib + ";\n\nuses\n  Winapi.Windows, Winapi.ActiveX, System.SysUtils, JavaBridge, JavaBridgeAuto,\n  "
                 + comUnit + ";\n\n"
                 + "function NewEntry: IDispatch;\nbegin\n  Result := " + entryFn + ";\nend;\n\n"
