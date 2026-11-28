@@ -234,6 +234,21 @@ public final class BindingGenerator {
          * library description, and the COM server project {@code <unit>ComServer.dpr}.
          */
         public boolean com;
+        /**
+         * Jars whose public classes are all wrapped (besides {@link #includes}); they must also be
+         * on the {@link #classpath}. Excludes apply.
+         */
+        public List<Path> wrapJars = new ArrayList<>();
+        /**
+         * Jars the generated code needs at run time, by the file name they get in
+         * {@link #libDirectory}, in class path order. Copied there (only when changed; jars an earlier
+         * run copied and that are no longer listed are removed), listed in
+         * {@code <libDirectory>/<unit>.classpath}, and returned by the function
+         * {@code <unit>ClassPath(Dir)} the unit then declares.
+         */
+        public Map<String, Path> libJars = new LinkedHashMap<>();
+        /** Where {@link #libJars} go; null: {@code lib} in the output directory. */
+        public Path libDirectory;
         public java.util.function.Consumer<String> info = System.out::println;
         public java.util.function.Consumer<String> warn = m -> System.err.println("warning: " + m);
     }
@@ -246,7 +261,11 @@ public final class BindingGenerator {
     public static Path generate(Options o) throws Exception {
         if (o.unit == null || !o.unit.matches("[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*"))
             throw new IllegalArgumentException("Invalid or missing unit name: " + o.unit);
-        if (o.includes.isEmpty()) throw new IllegalArgumentException("No classes or patterns given");
+        if (o.includes.isEmpty() && o.wrapJars.isEmpty())
+            throw new IllegalArgumentException("No classes, patterns or artifacts given");
+        for (String n : o.libJars.keySet())
+            if (!n.matches("[A-Za-z0-9._+-]+\\.jar"))
+                throw new IllegalArgumentException("Unsuitable jar file name: " + n);
         List<URL> urls = new ArrayList<>();
         for (Path p : o.classpath) urls.add(p.toUri().toURL());
         // parent = platform loader: only the JDK and the given classpath are visible, never the
@@ -258,6 +277,8 @@ public final class BindingGenerator {
             g.info = o.info;
             g.warn = o.warn;
             g.unitPerPackage = o.unitPerPackage;
+            g.wrapJars = o.wrapJars;
+            g.libJarNames = new ArrayList<>(o.libJars.keySet());
             g.collect(o.includes, o.excludes, o.depth);
             g.assignNames();
             Path file = o.outputDirectory.resolve(o.unit + ".pas");
@@ -280,6 +301,9 @@ public final class BindingGenerator {
                 o.info.accept("Wrote " + com + " and " + o.unit + "ComServer.dpr (COM Automation)");
             }
             if (o.withRuntime) writeRuntime(o.outputDirectory);
+            if (!o.libJars.isEmpty())
+                copyLibJars(o.libJars, o.libDirectory != null ? o.libDirectory : o.outputDirectory.resolve("lib"),
+                        o.unit, o.info);
             return file;
         }
     }
@@ -324,6 +348,31 @@ public final class BindingGenerator {
         return null;
     }
 
+    /**
+     * Copies the jars to dir (only those that differ) and writes {@code <unit>.classpath}, one jar
+     * per line. Jars named in a previous {@code <unit>.classpath} but not now are deleted: only
+     * files this method copied before, never other files in dir.
+     */
+    static void copyLibJars(Map<String, Path> jars, Path dir, String unit, java.util.function.Consumer<String> info)
+            throws IOException {
+        Files.createDirectories(dir);
+        Path list = dir.resolve(unit + ".classpath");
+        if (Files.exists(list))
+            for (String old : Files.readAllLines(list, StandardCharsets.UTF_8))
+                if (!old.isBlank() && !jars.containsKey(old.strip()) && old.strip().matches("[A-Za-z0-9._+-]+\\.jar"))
+                    Files.deleteIfExists(dir.resolve(old.strip()));
+        int copied = 0;
+        for (Map.Entry<String, Path> e : jars.entrySet()) {
+            Path target = dir.resolve(e.getKey());
+            if (Files.exists(target) && Files.size(target) == Files.size(e.getValue())
+                    && Files.mismatch(target, e.getValue()) == -1) continue;
+            Files.copy(e.getValue(), target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            copied++;
+        }
+        writeIfChanged(list, String.join("\n", jars.keySet()) + "\n");
+        info.accept("Jars in " + dir + ": " + jars.size() + " (" + copied + " copied), listed in " + list.getFileName());
+    }
+
     /** Writes the file only if its content differs, so incremental builds don't recompile. */
     static void writeIfChanged(Path file, String content) throws IOException {
         if (Files.exists(file) && Files.readString(file, StandardCharsets.UTF_8).equals(content)) return;
@@ -334,6 +383,8 @@ public final class BindingGenerator {
 
     public static void main(String[] args) throws Exception {
         Options o = new Options();
+        List<String> artifacts = new ArrayList<>(), repos = new ArrayList<>();
+        boolean wrapDependencies = false, noLib = false;
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
                 case "--unit" -> o.unit = args[++i];
@@ -347,11 +398,18 @@ public final class BindingGenerator {
                 case "--with-runtime" -> o.withRuntime = true;
                 case "--unit-per-package" -> o.unitPerPackage = true;
                 case "--com" -> o.com = true;
+                case "--artifact" -> artifacts.add(args[++i]);
+                case "--repo" -> repos.add(args[++i]);
+                case "--wrap-dependencies" -> wrapDependencies = true;
+                case "--lib" -> o.libDirectory = Path.of(args[++i]);
+                case "--no-lib" -> noLib = true;
                 case "-h", "--help" -> { usage(); return; }
                 default -> o.includes.add(args[i]);
             }
         }
-        if (o.unit == null || o.includes.isEmpty()) { usage(); System.exit(2); }
+        if (o.unit == null || (o.includes.isEmpty() && artifacts.isEmpty())) { usage(); System.exit(2); }
+        if (!artifacts.isEmpty())
+            MavenJars.apply(o, ArtifactResolver.resolve(artifacts, repos, o.info), wrapDependencies, !noLib);
         generate(o);
     }
 
@@ -359,7 +417,8 @@ public final class BindingGenerator {
         System.err.println("""
                 usage: java -jar pascal-java-bridge-generator.jar --unit <PascalUnitName> [--out <dir>]
                          [--cp <classpath>] [--depth <n>] [--exclude <pattern>]... [--with-runtime]
-                         [--unit-per-package] [--com] <pattern>...
+                         [--unit-per-package] [--com] [--artifact <coordinates>]... [--repo <url>]...
+                         [--wrap-dependencies] [--lib <dir> | --no-lib] [<pattern>...]
 
                   <pattern>       a class name (java.util.ArrayList, java.util.Map$Entry) or a
                                   wildcard pattern:
@@ -378,12 +437,27 @@ public final class BindingGenerator {
                                   <PascalUnitName>_<package> (e.g. JJava_java_util)
                   --com           (Delphi) also write <PascalUnitName>Com.pas, early-bound COM
                                   Automation wrappers with a type library, and the COM server
-                                  project <PascalUnitName>ComServer.dpr""");
+                                  project <PascalUnitName>ComServer.dpr
+                  --artifact      a Maven artifact, groupId:artifactId[:extension[:classifier]]:version
+                                  (repeatable). It is downloaded with its runtime dependencies from
+                                  Maven Central (and --repo) into ~/.m2/repository, all its public
+                                  classes are wrapped, and all the jars are copied to the lib
+                                  directory with <PascalUnitName>.classpath; the unit then has
+                                  <PascalUnitName>ClassPath(Dir) for -Djava.class.path
+                  --repo          another Maven repository URL (repeatable; settings.xml is not read)
+                  --wrap-dependencies
+                                  wrap all public classes of the dependencies too (default: only
+                                  what --depth reaches)
+                  --lib <dir>     where the jars go (default: lib in the output directory)
+                  --no-lib        don't copy the jars (no class path function either)""");
     }
 
     // ------------------------------------------------------------------ collection
 
     List<Path> classpath = List.of();
+    List<Path> wrapJars = List.of();
+    List<String> libJarNames = List.of();
+    String classPathFn;   // <unit>ClassPath, when libJarNames is not empty
     java.util.function.Consumer<String> info = System.out::println;
     java.util.function.Consumer<String> warn = m -> System.err.println("warning: " + m);
 
@@ -411,6 +485,17 @@ public final class BindingGenerator {
             if (!isWrappable(c)) throw new IllegalArgumentException("Not a public class/interface: " + n);
             if (!isUsable(c)) throw new IllegalArgumentException("Cannot inspect " + n + " (missing dependencies?)");
             if (!excluded.test(c) && set.add(c)) frontier.add(c);
+        }
+        for (Path jar : wrapJars) {
+            int matched = 0;
+            for (String cn : jarClassNames(jar)) {
+                Class<?> c = tryLoad(cn);
+                if (c == null || !isWrappable(c) || excluded.test(c)) continue;
+                matched++;
+                if (set.add(c)) frontier.add(c);
+            }
+            info.accept(jar.getFileName() + ": " + matched + " public types");
+            if (matched == 0) warn.accept("no public classes in " + jar);
         }
         for (int d = 0; d < depth; d++) {
             List<Class<?>> next = new ArrayList<>();
@@ -479,6 +564,17 @@ public final class BindingGenerator {
             }
         }
         return new ArrayList<>(found);
+    }
+
+    /** The (binary) names of the classes in a jar, sorted; META-INF (multi-release copies) left out. */
+    static List<String> jarClassNames(Path jar) throws IOException {
+        try (java.util.jar.JarFile jf = new java.util.jar.JarFile(jar.toFile())) {
+            return jf.stream().map(java.util.zip.ZipEntry::getName)
+                    .filter(n -> n.endsWith(".class") && !n.startsWith("META-INF/")
+                            && !n.endsWith("module-info.class") && !n.endsWith("package-info.class"))
+                    .map(n -> n.substring(0, n.length() - 6).replace('/', '.'))
+                    .sorted().toList();
+        }
     }
 
     private static void walk(Path dir, Path root, boolean deep, java.util.function.Consumer<String> consider)
@@ -630,6 +726,38 @@ public final class BindingGenerator {
                 t.cbMethods.add(m);
             }
         }
+        // last, so no other name changes because of it
+        if (!libJarNames.isEmpty())
+            classPathFn = global.claim(unitName.substring(unitName.lastIndexOf('.') + 1) + "ClassPath");
+    }
+
+    /** Declaration of the class path function (interface section), or "" without lib jars. */
+    String classPathDecl() {
+        if (classPathFn == null) return "";
+        return "{ The class path for the jars these wrappers were made from (listed in lib\\" + unitName
+                + ".classpath):\n  the jars in Dir, or with Dir = '' in the folder lib next to the program.\n"
+                + "  Start the JVM with JavaStartVM('', ['-Djava.class.path=' + " + classPathFn + "('')]). }\n"
+                + "function " + classPathFn + "(const Dir: string): string;\n\n";
+    }
+
+    /** Body of the class path function (implementation section), or "". */
+    String classPathBody() {
+        if (classPathFn == null) return "";
+        StringBuilder sb = new StringBuilder();
+        sb.append("function ").append(classPathFn).append("(const Dir: string): string;\nconst\n  Jars: array[0..")
+          .append(libJarNames.size() - 1).append("] of string = (\n");
+        for (int i = 0; i < libJarNames.size(); i++)
+            sb.append("    '").append(libJarNames.get(i)).append(i + 1 < libJarNames.size() ? "',\n" : "');\n");
+        sb.append("var\n  D: string;\n  I: Integer;\nbegin\n  D := Dir;\n  if D = '' then\n  begin\n")
+          .append("    D := ParamStr(0);\n    I := Length(D);\n")
+          .append("    while (I > 0) and (D[I] <> '\\') and (D[I] <> '/') do\n      Dec(I);\n")
+          .append("    D := Copy(D, 1, I) + 'lib';\n  end;\n")
+          .append("  if (D[Length(D)] <> '\\') and (D[Length(D)] <> '/') then\n")
+          .append("    D := D + {$IFDEF MSWINDOWS}'\\'{$ELSE}'/'{$ENDIF};\n  Result := '';\n")
+          .append("  for I := Low(Jars) to High(Jars) do\n  begin\n    if Result <> '' then\n")
+          .append("      Result := Result + {$IFDEF MSWINDOWS}';'{$ELSE}':'{$ENDIF};\n")
+          .append("    Result := Result + D + Jars[I];\n  end;\nend;\n\n");
+        return sb.toString();
     }
 
     static String packageOf(Class<?> c) {
@@ -1106,12 +1234,14 @@ public final class BindingGenerator {
         sb.append("interface\n\nuses\n  JavaBridge;\n\ntype\n");
         emitInterfaces(sb, order);
         emitRecords(sb, order);
+        sb.append(classPathDecl());
         sb.append("implementation\n\ntype\n");
         emitImplClasses(sb, order);
         // generate bodies first (they may allocate additional class slots), then globals
         String bodies = emitBodies(order);
         emitSlotVars(sb);
         sb.append(bodies);
+        sb.append(classPathBody());
         sb.append("end.\n");
         return sb.toString();
     }
@@ -1124,7 +1254,8 @@ public final class BindingGenerator {
                 + String.join(", ", u.packages)).collect(Collectors.joining("\n")));
         sb.append("interface\n\nuses\n  JavaBridge;\n\ntype\n");
         emitInterfaces(sb, topoOrder());
-        sb.append("implementation\n\nend.\n");
+        sb.append(classPathDecl());
+        sb.append("implementation\n\n").append(classPathBody()).append("end.\n");
         return sb.toString();
     }
 

@@ -18,6 +18,7 @@
   <properties>
     <pascal.generated.dir>${project.build.directory}/generated-sources/pascal</pascal.generated.dir>
     <pascal.generated.pp.dir>${project.build.directory}/generated-sources/pascal-per-package</pascal.generated.pp.dir>
+    <pascal.generated.art.dir>${project.build.directory}/generated-sources/pascal-artifact</pascal.generated.art.dir>
     <skipTests>false</skipTests>
     <!-- with -Dcom.scripts: also test the generated server from VBA in Microsoft Access -->
     <com.vba>false</com.vba>
@@ -113,6 +114,25 @@
                   <com>true</com>
                 </configuration>
               </execution>
+              <execution>
+                <!-- wrappers for a Maven artifact, resolved with its dependencies; its jars go
+                     to lib with JMavenApi.classpath, and the unit gets JMavenApiClassPath.
+                     maven-plugin-api is in the local repository already: the plugin module
+                     compiles against it -->
+                <id>maven-artifact</id>
+                <phase>process-classes</phase>
+                <goals>
+                  <goal>generate</goal>
+                </goals>
+                <configuration>
+                  <unit>JMavenApi</unit>
+                  <includes combine.self="override"/>
+                  <artifacts>
+                    <artifact>org.apache.maven:maven-plugin-api:3.8.1</artifact>
+                  </artifacts>
+                  <outputDirectory>${pascal.generated.art.dir}</outputDirectory>
+                </configuration>
+              </execution>
             </executions>
           </plugin>
         </plugins>
@@ -203,6 +223,44 @@
                     <argument>--checkjni</argument>
                     <argument>--classpath</argument>
                     <argument>${project.build.outputDirectory}</argument>
+                  </arguments>
+                  <environmentVariables>
+                    <JAVA_HOME>${java.home}</JAVA_HOME>
+                  </environmentVariables>
+                </configuration>
+              </execution>
+              <execution>
+                <id>fpc-compile-artifact</id>
+                <phase>test-compile</phase>
+                <goals>
+                  <goal>exec</goal>
+                </goals>
+                <configuration>
+                  <executable>${fpc.executable}</executable>
+                  <arguments>
+                    <argument>-O2</argument>
+                    <argument>-vwn</argument>
+                    <argument>-Sew</argument>
+                    <argument>-FU${pascal.generated.art.dir}</argument>
+                    <argument>-Fu${pascal.generated.art.dir}</argument>
+                    <argument>-o${pascal.generated.art.dir}/TestArtifacts</argument>
+                    <argument>${project.basedir}/src/test/pascal/TestArtifacts.pas</argument>
+                  </arguments>
+                </configuration>
+              </execution>
+              <execution>
+                <id>pascal-test-artifact</id>
+                <phase>test</phase>
+                <goals>
+                  <goal>exec</goal>
+                </goals>
+                <configuration>
+                  <skip>${skipTests}</skip>
+                  <executable>${pascal.generated.art.dir}/TestArtifacts</executable>
+                  <arguments>
+                    <argument>--checkjni</argument>
+                    <argument>--lib</argument>
+                    <argument>${pascal.generated.art.dir}/lib</argument>
                   </arguments>
                   <environmentVariables>
                     <JAVA_HOME>${java.home}</JAVA_HOME>
@@ -426,6 +484,45 @@
                     <argument>--checkjni</argument>
                     <argument>--classpath</argument>
                     <argument>${project.build.outputDirectory}</argument>
+                  </arguments>
+                  <environmentVariables>
+                    <JAVA_HOME>${java.home}</JAVA_HOME>
+                  </environmentVariables>
+                </configuration>
+              </execution>
+              <execution>
+                <id>dcc-compile-artifact</id>
+                <phase>test-compile</phase>
+                <goals>
+                  <goal>exec</goal>
+                </goals>
+                <configuration>
+                  <executable>${dcc.executable}</executable>
+                  <workingDirectory>${delphi.dir}/artifact</workingDirectory>
+                  <arguments>
+                    <argument>-B</argument>
+                    <argument>-Q</argument>
+                    <argument>-NSSystem</argument>
+                    <argument>-NU${delphi.dir}/artifact</argument>
+                    <argument>-E${delphi.dir}/artifact</argument>
+                    <argument>-U${pascal.generated.art.dir}</argument>
+                    <argument>${project.basedir}/src/test/pascal/TestArtifacts.pas</argument>
+                  </arguments>
+                </configuration>
+              </execution>
+              <execution>
+                <id>delphi-test-artifact</id>
+                <phase>test</phase>
+                <goals>
+                  <goal>exec</goal>
+                </goals>
+                <configuration>
+                  <skip>${skipTests}</skip>
+                  <executable>${delphi.dir}/artifact/TestArtifacts.exe</executable>
+                  <arguments>
+                    <argument>--checkjni</argument>
+                    <argument>--lib</argument>
+                    <argument>${pascal.generated.art.dir}/lib</argument>
                   </arguments>
                   <environmentVariables>
                     <JAVA_HOME>${java.home}</JAVA_HOME>
