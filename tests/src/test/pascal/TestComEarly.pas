@@ -8,7 +8,7 @@ program TestComEarly;
 
 uses
   Winapi.Windows, Winapi.ActiveX, System.SysUtils, System.Variants, System.Win.ComObj,
-  JavaBridge, JavaBridgeCom, JavaBridgeAuto, JDemoCom;
+  System.DateUtils, JavaBridge, JavaBridgeCom, JavaBridgeAuto, JDemoCom;
 
 var
   Failures: Integer = 0;
@@ -219,6 +219,34 @@ begin
   E.CallbackHost.runCatching(R);
 end;
 
+{ Date, Currency/Decimal, Byte() and 2-dimensional arrays through the vtable
+  (demo.Values: LocalDate, BigDecimal, byte[], String[][] are declared types). }
+procedure TestValueTypes(const E: IJDemoEntry);
+var
+  Vl: IJValuesClass;
+  D, T: OleVariant;
+begin
+  WriteLn('Value types (early binding)');
+  Vl := E.Values;
+  D := Vl.nextDay(EncodeDate(2024, 2, 28));
+  Check((VarType(D) = varDate) and (VarToDateTime(D) = EncodeDate(2024, 2, 29)),
+    'Date -> declared LocalDate parameter, LocalDate result -> Date');
+  Check(Double(VarToDateTime(Vl.&at(1899, 12, 29, 6, 0, 0))) = -1.25, 'a date before 1899-12-30');
+  D := Vl.add(Currency(1.25), 2);
+  Check((TVarData(D).VType = 14) and (Vl.describe(D) = 'BigDecimal:3.25'),
+    'Currency and Integer -> declared BigDecimal parameters, BigDecimal result -> Decimal');
+  D := Vl.bytes(3);
+  Check((VarType(D) = varArray or varByte) and (D[2] = 100) and (Vl.sum(D) = 150), 'byte[] <-> Byte() array');
+  T := Vl.table;
+  Check((VarArrayDimCount(T) = 2) and (T[1, 1] = 'd') and (Vl.join(T) = 'a,b;c,d'),
+    'String[][] result -> 2-dimensional array -> declared String[][] parameter');
+  D := VarArrayCreate([0, 0, 0, 1], varVariant);
+  D[0, 0] := 1; D[0, 1] := 2.5;
+  Check(Vl.total(D) = 3.5, '2-dimensional array -> declared double[][] parameter');
+  Check(RaisesOle(procedure begin Vl.nextDay('not a date') end, 'cannot convert String to java.time.LocalDate'),
+    'a value that the declared type cannot take: error');
+end;
+
 function TypeName(const D: IDispatch): string;
 var
   TI: ITypeInfo;
@@ -400,6 +428,8 @@ begin
     E.CallbackHost.gc;
     JavaComReleasePending;
     Check(GTypedDestroyed > Destroyed, 'typed callback released after Java GC');
+
+    TestValueTypes(E);
 
     WriteLn('Late binding through the type library');
     V := T as IDispatch;

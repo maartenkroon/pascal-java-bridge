@@ -89,7 +89,16 @@ mvn -B verify                                                              # Jav
   chain (LayOut: "Duplicate ID in inheritance hierarchy"): it is the hidden `_Default` of the root
   `IJObjectDisp` (optional key: `VARIANT?`; no key toString, a key Item via `JavaComDefault`).
   Collection/Map types add `Count` and indexed `Item` (ordinary DISPIDs); indexed properties are
-  declared `property X[p0: ...]`, `default;` when DISPID 0. With `--unit-per-package` it is still
+  declared `property X[p0: ...]`, `default;` when DISPID 0. Value types (Date, Decimal/Currency,
+  `Byte()`, 2-D arrays) are converted by `DynamicInvoker` (`oleDate`/`fromOleDate`,
+  `decimalParts`/`fromDecimal`/`fromCurrency`, `cost`/`convert` rules, `convertTo`) for both
+  bindings. `argIn` converts unwrapped declared types with `JavaComFromVariantAs(v, '<Class.forName
+  name>')` and object arrays with `JavaComVarToObjectArray` (names via `uniStr`: `#$xxxx` for
+  non-ASCII). VBScript/JScript have no Decimal (nor I8): `ToVariant(Obj, Late)`, where late
+  binding (`LateToVariant`: TJavaDispatch results, Item, its enumerator, script callbacks) gives a
+  BigDecimal a Double holds exactly as Double; `JavaToVariant` (early binding) always Decimal.
+  Delphi late-bound test calls pass dates as `VarFromDateTime(...)`: Delphi itself
+  passed a `TDateTime` expression argument as 0 on a process's first call. `demo.Values` tests these. With `--unit-per-package` it is still
   one COM unit and one type library; its `uses` adds every package unit (names are global).
   Callback types also get `IJFooCallbackDisp` (only the abstract methods, parent `IDispatch`) and
   `ComDispatch_Foo`; `Implement` uses them when the object supports the interface. The COM unit

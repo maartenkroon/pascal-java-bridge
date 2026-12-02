@@ -44,6 +44,15 @@ l(1) = 2
 Dim m : Set m = e.HashMap.New()
 m("k") = "v"
 Call Check(m("k") = "v" And m.Count = 1, "m(""k"") = v (put)")
+Dim vl : Set vl = e.Values
+Call Check(vl.nextDay(#2/28/2024#) = #2/29/2024#, "Date -> LocalDate -> Date")
+' VBScript has no Decimal type (nor CDec): only Currency in; early binding returns BigDecimal as Decimal
+Call Check(vl.describe(CCur(1.5)) = "BigDecimal:1.5", "Currency -> BigDecimal")
+Dim tb : tb = vl.table()
+Call Check(UBound(tb, 1) = 1 And UBound(tb, 2) = 1 And tb(1, 0) = "c" And vl.join(tb) = "a,b;c,d", "2-dimensional arrays both ways")
+Dim bs : bs = vl.bytes(4)
+' VBScript can't index a Byte() array (Type mismatch); it reads one with MidB/AscB
+Call Check(TypeName(bs) = "Byte()" And AscB(MidB(bs, 4, 1)) = 150 And vl.sum(bs) = 300, "byte[] as Byte() both ways")
 Call Check(l.get(2) = 3, "VARIANT result")
 On Error Resume Next
 t.fail "boom"

@@ -23,6 +23,8 @@ Public Function PjbRunTests(ByVal classPath As String, ByVal jvmPath As String) 
     Dim b As JDemo.IJBaseDisp
     Dim al As JDemo.IJArrayListDisp
     Dim mp As JDemo.IJHashMapDisp
+    Dim vl As JDemo.IJValuesClass
+    Dim tb As Variant, bs As Variant
     Dim li As JDemo.IJListDisp
     Dim host As JDemo.IJCallbackHostDisp
     Dim o As Object
@@ -79,6 +81,13 @@ Public Function PjbRunTests(ByVal classPath As String, ByVal jvmPath As String) 
     Set mp = e.HashMap.New
     mp("k") = "v"
     Check mp("k") = "v" And mp.Count = 1, "mp(""k"") = v (put)"
+    Set vl = e.Values
+    Check vl.nextDay(#2/28/2024#) = #2/29/2024#, "Date -> LocalDate -> Date"
+    Check TypeName(vl.big) = "Decimal" And vl.describe(CDec("2.25")) = "BigDecimal:2.25", "Decimal <-> BigDecimal"
+    tb = vl.table
+    Check UBound(tb, 2) = 1 And tb(1, 0) = "c" And vl.join(tb) = "a,b;c,d", "2-dimensional arrays both ways"
+    bs = vl.bytes(4)
+    Check TypeName(bs) = "Byte()" And bs(3) = 150 And vl.sum(bs) = 300, "byte[] as Byte() both ways"
     Set li = al
     Check li.size = 3 And li.indexOf(2) = 1, "ArrayList as IJListDisp (Set li = al)"
 

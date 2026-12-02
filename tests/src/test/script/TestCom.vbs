@@ -46,6 +46,11 @@ Dim map : Set map = jvm.New("java.util.HashMap")
 map("k") = "v"
 map.Item("n") = 7
 Call Check(map("k") = "v" And map.get("n") = 7 And map.Count = 2, "map(""k"") = v and map.Item(key) = v (put), Count")
+Dim vals : Set vals = jvm.Static("demo.Values")
+' VBScript has no Decimal type: late binding gives a BigDecimal that a Double holds exactly as a Double
+Call Check(vals.nextDay(#2/28/2024#) = #2/29/2024# And TypeName(vals.add(1.5, 2)) = "Double" And vals.add(1.5, 2) = 3.5, "Date, and BigDecimal as Double (late binding)")
+Dim tbl : tbl = vals.table()
+Call Check(UBound(tbl, 2) = 1 And vals.join(tbl) = "a,b;c,d" And TypeName(vals.bytes(2)) = "Byte()", "2-dimensional arrays and Byte() (late binding)")
 
 sum = 0
 For Each item In list.subList(0, 1)

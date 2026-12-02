@@ -64,7 +64,8 @@ final class ComGenerator {
             "syncobjs", "tcriticalsection", "lr", "lb", "lt", "lc", "lv", "javacomimplementtyped",
             "javacomtypedtarget", "tjavadispatchfunc", "jvalue", "jarray", "jobject", "jclass", "atarget", "aindex",
             "javacomcacheintf", "jrcomlibdir", "tjavacomsettings", "javacomsettings", "javacomsettingsfile",
-            "javacomstartvm", "javacomiscollection", "javacomcount", "javacomitem", "javacomsetitem", "javacomdefault",
+            "javacomstartvm", "javacomiscollection", "javacomcount", "javacomitem", "javacomsetitem", "javacomdefault", "javacomfromvariantas",
+            "javacomvartoobjectarray", "javacomrowsto2d",
             "aargs");
 
     enum Kind { METHOD, GET, PUT }
@@ -669,11 +670,33 @@ final class ComGenerator {
             Class<?> e = c.getComponentType();
             if (e.isPrimitive()) return "JrVarTo" + BindingGenerator.cap(e.getName()) + "Array(" + v + ")";
             if (e == String.class) return "JrVarToStringArray(" + v + ")";
-            return "JrVarToObjectArray(" + v + ")";
+            // typed elements: rows of a 2-dimensional array for String[][], Dates for LocalDate[] ...
+            return "JavaComVarToObjectArray(" + v + ", " + uniStr(c.getName()) + ")";
         }
         TInfo t = g.types.get(c);
         if (t != null && c != Object.class) return t.comp + ".Cast(JavaComObject(" + v + "))";
-        return "JavaFromVariant(" + v + ")";
+        if (c == Object.class) return "JavaFromVariant(" + v + ")";
+        // a declared type that is not wrapped (LocalDate, BigDecimal, Long ...): converted to it
+        return "JavaComFromVariantAs(" + v + ", " + uniStr(c.getName()) + ")";
+    }
+
+    /** A Pascal UnicodeString literal: non-ASCII characters as #$xxxx (BOM-less files are ANSI). */
+    static String uniStr(String s) {
+        StringBuilder sb = new StringBuilder();
+        boolean open = false;
+        for (char ch : s.toCharArray()) {
+            if (ch >= 32 && ch < 127) {
+                if (!open) sb.append('\'');
+                open = true;
+                sb.append(ch == '\'' ? "''" : String.valueOf(ch));
+            } else {
+                if (open) sb.append('\'');
+                open = false;
+                sb.append(String.format("#$%04X", (int) ch));
+            }
+        }
+        if (open) sb.append('\'');
+        return sb.length() == 0 ? "''" : sb.toString();
     }
 
     /** Statements assigning Pascal value expression e (of Java type c) to Result. */

@@ -66,9 +66,25 @@ function JavaComJVM: IDispatch;
 
 { Conversions used by TJavaDispatch. Java null is Null; numbers become I4
   (Long: I4 when it fits, else I8), R4 or R8; char and String become BSTR;
-  arrays become variant arrays; other objects become a TJavaDispatch. }
+  LocalDateTime, LocalDate, java.util.Date and Instant become Date (in the
+  default time zone); BigDecimal and BigInteger become Decimal (Double if they
+  need more than 96 bits); byte[] becomes a Byte() array; other arrays become
+  variant arrays, 2-dimensional for equally long rows; other objects become a
+  TJavaDispatch. Back: Date is a LocalDateTime, Currency and Decimal are a
+  BigDecimal, a Byte() array is a byte[], a 2-dimensional array is Object[][]. }
 function JavaToVariant(const Obj: IJavaObject): OleVariant;
 function JavaFromVariant(const V: OleVariant): IJavaObject;
+{ A 1-dimensional array of equally long 1-dimensional arrays as a 2-dimensional
+  array (rows, columns); anything else unchanged. }
+function JavaComRowsTo2D(const V: OleVariant): OleVariant;
+{ Early binding, a parameter of a declared type that is not wrapped: V as an
+  instance of ClassName (a Class.forName name, e.g. 'java.time.LocalDate',
+  '[[Ljava.lang.String;'), converted as for choosing an overload (a Date to a
+  LocalDate, a Double to a BigDecimal, rows to String[][]); EJavaError if it
+  can't be. }
+function JavaComFromVariantAs(const V: OleVariant; const ClassName: UnicodeString): IJavaObject;
+{ The same for an array parameter of objects, as the elements the wrapper takes. }
+function JavaComVarToObjectArray(const V: OleVariant; const ClassName: UnicodeString): TJavaObjectArray;
 
 { Releases COM objects that Java dropped on another thread (see Implement)
   and that belong to the calling thread. Called automatically on every call
@@ -157,14 +173,16 @@ type
   TDynFn = (dfFindClass, dfMemberId, dfInvoke, dfNewInstance, dfCast, dfTypeCode,
     dfLongValue, dfDoubleValue, dfBooleanValue, dfStringValue, dfArrayElements,
     dfIterator, dfHasNext, dfNext, dfAbstractMethods, dfCoerceResult, dfIsCollection,
-    dfCount, dfItem, dfSetItem);
+    dfCount, dfItem, dfSetItem, dfOleDate, dfFromOleDate, dfDecimalParts, dfFromDecimal,
+    dfFromCurrency, dfConvertTo, dfExactAsDouble);
 
 const
   DYN_CLASS: PAnsiChar = 'pascaljavabridge/dynamic/DynamicInvoker';
   DYN_NAME: array[TDynFn] of PAnsiChar = ('findClass', 'memberId', 'invoke',
     'newInstance', 'cast', 'typeCode', 'longValue', 'doubleValue', 'booleanValue',
     'stringValue', 'arrayElements', 'iterator', 'hasNext', 'next', 'abstractMethods',
-    'coerceResult', 'isCollection', 'count', 'item', 'setItem');
+    'coerceResult', 'isCollection', 'count', 'item', 'setItem', 'oleDate', 'fromOleDate',
+    'decimalParts', 'fromDecimal', 'fromCurrency', 'convertTo', 'exactAsDouble');
   DYN_SIG: array[TDynFn] of PAnsiChar = (
     '(Ljava/lang/String;)Ljava/lang/Class;',
     '(Ljava/lang/Class;ZLjava/lang/String;)I',
@@ -185,11 +203,19 @@ const
     '(Ljava/lang/Object;)Z',
     '(Ljava/lang/Object;)I',
     '(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;',
-    '(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)V');
+    '(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)V',
+    '(Ljava/lang/Object;)D',
+    '(D)Ljava/time/LocalDateTime;',
+    '(Ljava/lang/Object;)[J',
+    '(JJIZ)Ljava/math/BigDecimal;',
+    '(J)Ljava/math/BigDecimal;',
+    '(Ljava/lang/Object;Ljava/lang/Class;)Ljava/lang/Object;',
+    '(Ljava/lang/Object;)Z');
 
   { DynamicInvoker.typeCode }
   T_NULL = 0; T_BOOLEAN = 1; T_BYTE = 2; T_SHORT = 3; T_INT = 4; T_LONG = 5;
   T_FLOAT = 6; T_DOUBLE = 7; T_CHAR = 8; T_STRING = 9; T_ARRAY = 10;
+  T_DATE = 12; T_DECIMAL = 13; T_BYTES = 14;
 
   IID_NULL: TGUID = '{00000000-0000-0000-0000-000000000000}';
   NEWENUM_NAME = '_NewEnum';
@@ -417,6 +443,20 @@ begin
   Result.i := I;
 end;
 
+type
+  { the layout of a VT_DECIMAL VARIANT (its first word is the VARIANT's vt) }
+  TJavaComDecimal = packed record
+    VType: Word;
+    Scale: Byte;
+    Sign: Byte;      { $80: negative }
+    Hi32: Cardinal;
+    Lo64: UInt64;
+  end;
+  PJavaComDecimal = ^TJavaComDecimal;
+
+const
+  VT_DECIMAL_ = 14;
+
 function JZ(B: Boolean): jvalue; inline;
 begin
   Result.j := 0;
@@ -560,8 +600,30 @@ begin
   Result := JavaWrapLocal(JrNewObjectArray(A, ObjectClass));
 end;
 
+function BytesToJava(const V: OleVariant): IJavaObject;
+var
+  B: TJavaByteArray;
+  P: PByte;
+  N: Integer;
+begin
+  N := VarArrayHighBound(V, 1) - VarArrayLowBound(V, 1) + 1;
+  SetLength(B, N);
+  if N > 0 then
+  begin
+    P := VarArrayLock(V);
+    try
+      Move(P^, B[0], N);
+    finally
+      VarArrayUnlock(V);
+    end;
+  end;
+  Result := JavaWrapLocal(JrNewByteArray(B));
+end;
+
 function JavaFromVariant(const V: OleVariant): IJavaObject;
 var
+  A0, A1, A2, A3: jvalue;
+  Dec: TJavaComDecimal;
   D: OleVariant;
   VT: TVarType;
   U: IInterface;
@@ -574,7 +636,12 @@ begin
     Exit(JavaFromVariant(D));
   end;
   if (VT and varArray) <> 0 then
+  begin
+    { a Byte() array is binary data: a byte[] (values 128..255 become negative bytes) }
+    if ((VT and varTypeMask) = varByte) and (VarArrayDimCount(V) = 1) then
+      Exit(BytesToJava(V));
     Exit(ArrayToJava(V));
+  end;
   case VT of
     varEmpty, varNull:
       Result := nil;
@@ -591,8 +658,31 @@ begin
       Result := BoxLong(Int64(TVarData(V).VUInt64));
     varSingle:
       Result := BoxFloat(TVarData(V).VSingle);
-    varDouble, varCurrency, varDate, 14 { VT_DECIMAL }:
-      Result := BoxDouble(Double(V));
+    varDouble:
+      Result := BoxDouble(TVarData(V).VDouble);
+    varDate:
+      begin
+        { the jvalue arguments in variables }
+        A0.j := 0;
+        A0.d := TVarData(V).VDate;
+        Result := DynObj(dfFromOleDate, [A0]);
+      end;
+    varCurrency:
+      begin
+        A0.j := PInt64(@TVarData(V).VCurrency)^;
+        Result := DynObj(dfFromCurrency, [A0]);
+      end;
+    VT_DECIMAL_:
+      begin
+        Dec := PJavaComDecimal(@TVarData(V))^;
+        A0.j := Int64(Dec.Lo64);
+        A1.j := Dec.Hi32;
+        A2.j := 0;
+        A2.i := Dec.Scale;
+        A3.j := 0;
+        A3.z := Ord(Dec.Sign <> 0);
+        Result := DynObj(dfFromDecimal, [A0, A1, A2, A3]);
+      end;
     varBoolean:
       Result := Box(JZ(TVarData(V).VBoolean), jkBoolean);
     varOleStr, varString, varUString:
@@ -615,11 +705,52 @@ begin
   end;
 end;
 
-function JavaToVariant(const Obj: IJavaObject): OleVariant;
+function JavaComRowsTo2D(const V: OleVariant): OleVariant;
+var
+  Rows, Cols, N, I, J, Lo: Integer;
+  R: OleVariant;
+begin
+  Result := V;
+  if not VarIsArray(V) or (VarArrayDimCount(V) <> 1) then
+    Exit;
+  Rows := VarArrayHighBound(V, 1) - VarArrayLowBound(V, 1) + 1;
+  if Rows = 0 then
+    Exit;
+  Cols := -1;
+  for I := 0 to Rows - 1 do
+  begin
+    R := V[VarArrayLowBound(V, 1) + I];
+    if not VarIsArray(R) or (VarArrayDimCount(R) <> 1) then
+      Exit;
+    N := VarArrayHighBound(R, 1) - VarArrayLowBound(R, 1) + 1;
+    if Cols < 0 then
+      Cols := N
+    else if N <> Cols then
+      Exit;   { jagged: stays an array of arrays }
+  end;
+  if Cols = 0 then
+    Exit;
+  Result := VarArrayCreate([0, Rows - 1, 0, Cols - 1], varVariant);
+  for I := 0 to Rows - 1 do
+  begin
+    R := V[VarArrayLowBound(V, 1) + I];
+    Lo := VarArrayLowBound(R, 1);
+    for J := 0 to Cols - 1 do
+      Result[I, J] := R[Lo + J];
+  end;
+end;
+
+{ Late: for late binding (script clients). A BigDecimal that a Double holds
+  exactly is then a Double: VBScript and JScript have no Decimal type. Early
+  binding (typed clients) always gets a Decimal. }
+function ToVariant(const Obj: IJavaObject; Late: Boolean): OleVariant;
 var
   H: jobject;
   L: Int64;
   Elems: TJavaObjectArray;
+  Parts: TJavaLongArray;
+  Bytes: TJavaByteArray;
+  P: Pointer;
   I: Integer;
 begin
   H := JrHandle(Obj);
@@ -646,16 +777,75 @@ begin
       Result := DynCall(dfDoubleValue, [JV(H)], jkDouble).d;
     T_CHAR, T_STRING:
       Result := WideString(DynString(dfStringValue, [JV(H)]));
+    T_DATE:
+      Result := VarFromDateTime(DynCall(dfOleDate, [JV(H)], jkDouble).d);
+    T_DECIMAL:
+      begin
+        Parts := nil;
+        if not (Late and (DynCall(dfExactAsDouble, [JV(H)], jkBoolean).z <> 0)) then
+          Parts := JrTakeLongArray(DynCall(dfDecimalParts, [JV(H)], jkObject).l);
+        if Length(Parts) = 4 then
+        begin
+          VarClear(Result);
+          with PJavaComDecimal(@TVarData(Result))^ do
+          begin
+            Lo64 := UInt64(Parts[0]);
+            Hi32 := Cardinal(Parts[1]);
+            Scale := Byte(Parts[2]);
+            if Parts[3] <> 0 then
+              Sign := $80
+            else
+              Sign := 0;
+            VType := VT_DECIMAL_;
+          end;
+        end
+        else
+          Result := DynCall(dfDoubleValue, [JV(H)], jkDouble).d;   { exact as Double, or over 96 bits }
+      end;
+    T_BYTES:
+      begin
+        Bytes := JrTakeByteArray(JrNewLocalRef(H));
+        Result := VarArrayCreate([0, High(Bytes)], varByte);
+        if Length(Bytes) > 0 then
+        begin
+          P := VarArrayLock(Result);
+          try
+            Move(Bytes[0], P^, Length(Bytes));
+          finally
+            VarArrayUnlock(Result);
+          end;
+        end;
+      end;
     T_ARRAY:
       begin
         Elems := JrTakeObjectArray(DynCall(dfArrayElements, [JV(H)], jkObject).l);
         Result := VarArrayCreate([0, High(Elems)], varVariant);
         for I := 0 to High(Elems) do
-          Result[I] := JavaToVariant(Elems[I]);
+          Result[I] := ToVariant(Elems[I], Late);
+        Result := JavaComRowsTo2D(Result);
       end;
   else
     Result := IDispatch(TJavaDispatch.Create(Obj));
   end;
+end;
+
+function JavaToVariant(const Obj: IJavaObject): OleVariant;
+begin
+  Result := ToVariant(Obj, False);
+end;
+
+function LateToVariant(const Obj: IJavaObject): OleVariant;
+begin
+  Result := ToVariant(Obj, True);
+end;
+
+{ Item(key) of a Collection, Map or array, as a Java object (see JavaComItem). }
+function ItemObject(const Obj: IJavaObject; const Key: OleVariant): IJavaObject;
+var
+  K: IJavaObject;
+begin
+  K := JavaFromVariant(Key);
+  Result := DynObj(dfItem, [JV(JrHandle(Obj)), JV(JrHandle(K))]);
 end;
 
 { ---------------------------------------------------------------------------
@@ -789,8 +979,9 @@ type
   TJavaEnum = class(TInterfacedObject, IEnumVARIANT)
   private
     FIter: IJavaObject;
+    FLate: Boolean;   { late binding: see ToVariant }
   public
-    constructor Create(const Iter: IJavaObject);
+    constructor Create(const Iter: IJavaObject; Late: Boolean);
     function Next(celt: LongWord; var rgvar: OleVariant;
       out pceltFetched: LongWord): HResult; stdcall;
     function Skip(celt: LongWord): HResult; stdcall;
@@ -798,10 +989,11 @@ type
     function Clone(out Enum: IEnumVARIANT): HResult; stdcall;
   end;
 
-constructor TJavaEnum.Create(const Iter: IJavaObject);
+constructor TJavaEnum.Create(const Iter: IJavaObject; Late: Boolean);
 begin
   inherited Create;
   FIter := Iter;
+  FLate := Late;
 end;
 
 function TJavaEnum.Next(celt: LongWord; var rgvar: OleVariant;
@@ -815,7 +1007,7 @@ begin
     P := @rgvar;
     while (N < celt) and (DynCall(dfHasNext, [JV(JrHandle(FIter))], jkBoolean).z <> 0) do
     begin
-      P^[N] := JavaToVariant(DynObj(dfNext, [JV(JrHandle(FIter))]));
+      P^[N] := ToVariant(DynObj(dfNext, [JV(JrHandle(FIter))]), FLate);
       Inc(N);
     end;
     if N = celt then
@@ -964,7 +1156,7 @@ begin
       Exit(Unassigned);
     end;
     if not Put and (Length(Args) = 1) then
-      Exit(JavaComItem(FObj, Args[0]));
+      Exit(LateToVariant(ItemObject(FObj, Args[0])));
   end;
   if Put then
     Name := 'set'
@@ -984,7 +1176,7 @@ begin
   finally
     JrDeleteLocal(A);
   end;
-  Result := JavaToVariant(R);
+  Result := LateToVariant(R);
 end;
 
 function TJavaDispatch.Invoke(DispID: Integer; const IID: TGUID; LocaleID: Integer;
@@ -1004,7 +1196,7 @@ begin
     if DispID = DISPID_NEWENUM then
     begin
       R := DynObj(dfIterator, [JV(JavaGlobalRef)]);
-      V := IUnknown(TJavaEnum.Create(R) as IEnumVARIANT);
+      V := IUnknown(TJavaEnum.Create(R, True) as IEnumVARIANT);
     end
     else if DispID = DISPID_VALUE then
       V := InvokeValue(Flags, Args)
@@ -1022,7 +1214,7 @@ begin
       begin
         if Length(Args) <> 1 then
           raise EJavaError.Create('Item needs a key (an index for a List or array)');
-        V := JavaComItem(FObj, Args[0]);
+        V := LateToVariant(ItemObject(FObj, Args[0]));
       end;
     end
     else
@@ -1034,7 +1226,7 @@ begin
       finally
         JrDeleteLocal(A);
       end;
-      V := JavaToVariant(R);
+      V := LateToVariant(R);
     end;
     if VarResult <> nil then
       POleVariant(VarResult)^ := V;
@@ -1150,7 +1342,7 @@ begin
   N := Length(Args);
   SetLength(Vars, N);
   for I := 0 to N - 1 do
-    Vars[N - 1 - I] := JavaToVariant(Args[I]);   { DISPPARAMS are in reverse order }
+    Vars[N - 1 - I] := LateToVariant(Args[I]);   { DISPPARAMS are in reverse order }
   FillChar(P, SizeOf(P), 0);
   if N > 0 then
     P.rgvarg := PVariantArgList(@Vars[0]);
@@ -1316,7 +1508,7 @@ begin
           finally
             JrDeleteLocal(A);
           end;
-          V := JavaToVariant(Obj);
+          V := LateToVariant(Obj);
         end;
       ID_STATIC:
         V := IDispatch(TJavaDispatch.CreateStatic(FindJavaClass(ArgString(Args, 0, 'Class name'))));
@@ -1428,11 +1620,8 @@ begin
 end;
 
 function JavaComItem(const Obj: IJavaObject; const Key: OleVariant): OleVariant;
-var
-  K: IJavaObject;
 begin
-  K := JavaFromVariant(Key);
-  Result := JavaToVariant(DynObj(dfItem, [JV(JrHandle(Obj)), JV(JrHandle(K))]));
+  Result := JavaToVariant(ItemObject(Obj, Key));
 end;
 
 procedure JavaComSetItem(const Obj: IJavaObject; const Key, Value: OleVariant);
@@ -1442,6 +1631,27 @@ begin
   K := JavaFromVariant(Key);
   V := JavaFromVariant(Value);
   DynCall(dfSetItem, [JV(JrHandle(Obj)), JV(JrHandle(K)), JV(JrHandle(V))], jkVoid);
+end;
+
+function JavaComFromVariantAs(const V: OleVariant; const ClassName: UnicodeString): IJavaObject;
+var
+  O, Cls: IJavaObject;
+begin
+  O := JavaFromVariant(V);
+  if O = nil then
+    Exit(nil);
+  Cls := FindJavaClass(ClassName);
+  Result := DynObj(dfConvertTo, [JV(JrHandle(O)), JV(JrHandle(Cls))]);
+end;
+
+function JavaComVarToObjectArray(const V: OleVariant; const ClassName: UnicodeString): TJavaObjectArray;
+var
+  O: IJavaObject;
+begin
+  O := JavaComFromVariantAs(V, ClassName);
+  if O = nil then
+    Exit(nil);
+  Result := JrTakeObjectArray(JrNewLocalRef(JrHandle(O)));
 end;
 
 function JavaComDefault(const Obj: IJavaObject; const Key: OleVariant): OleVariant;
@@ -1457,7 +1667,7 @@ end;
 
 function JavaComEnum(const Obj: IJavaObject): IUnknown;
 begin
-  Result := TJavaEnum.Create(DynObj(dfIterator, [JV(JrHandle(Obj))])) as IEnumVARIANT;
+  Result := TJavaEnum.Create(DynObj(dfIterator, [JV(JrHandle(Obj))]), False) as IEnumVARIANT;
 end;
 
 initialization

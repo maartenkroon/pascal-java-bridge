@@ -8,7 +8,7 @@ program TestCom;
 
 uses
   Winapi.Windows, Winapi.ActiveX, System.SysUtils, System.Variants, System.Win.ComObj,
-  JavaBridge, JavaBridgeCom;
+  System.DateUtils, JavaBridge, JavaBridgeCom;
 
 var
   Failures: Integer = 0;
@@ -155,6 +155,54 @@ var
 begin
   Obj := TScriptObject.Create;
   R := JVM.Implement('java.lang.Runnable', Obj);
+end;
+
+{ Date, Currency/Decimal, Byte() and 2-dimensional arrays (late binding, demo.Values). }
+procedure TestValueTypes(const JVM: OleVariant);
+var
+  Vals, D, R, T: OleVariant;
+begin
+  WriteLn('Value types: Date, Decimal, Byte(), 2-dimensional arrays');
+  Vals := JVM.Static('demo.Values');
+  { dates as Variants: Delphi 11's late-bound calls passed a TDateTime expression
+    argument as 0 (seen on the first call of a process; VBScript, VBA, C# are fine) }
+  D := Vals.nextDay(VarFromDateTime(EncodeDate(2024, 2, 28)));
+  Check((VarType(D) = varDate) and (VarToDateTime(D) = EncodeDate(2024, 2, 29)),
+    'Date -> LocalDate parameter, LocalDate result -> Date');
+  Check(Vals.describe(VarFromDateTime(EncodeDateTime(2024, 2, 28, 13, 45, 30, 0))) = 'LocalDateTime:2024-02-28T13:45:30',
+    'a Date arrives as a LocalDateTime');
+  D := Vals.&at(1899, 12, 29, 6, 0, 0);
+  Check(Double(VarToDateTime(D)) = -1.25, 'a date before 1899-12-30 (negative COM date)');
+  Check(Vals.describe(VarFromDateTime(-1.25)) = 'LocalDateTime:1899-12-29T06:00', 'and back');
+  D := VarFromDateTime(EncodeDateTime(2001, 2, 3, 4, 5, 6, 0));
+  Check(VarToDateTime(Vals.sameDate(D)) = VarToDateTime(D), 'Date -> java.util.Date -> Date (local time)');
+  Check(VarToDateTime(Vals.sameInstant(D)) = VarToDateTime(D), 'Date -> Instant -> Date');
+  Check(VarToDateTime(Vals.plusHours(D, 2)) = IncHour(VarToDateTime(D), 2), 'Date -> LocalDateTime -> Date');
+
+  Check(Vals.describe(Currency(1.5)) = 'BigDecimal:1.5', 'Currency -> BigDecimal');
+  D := Vals.big;
+  Check(TVarData(D).VType = 14, 'BigDecimal -> Decimal (VT_DECIMAL)');
+  Check(Vals.describe(D) = 'BigDecimal:12345678901234567890.123456789', 'Decimal -> BigDecimal, exact');
+  D := Vals.add(1.5, 2);
+  Check((VarType(D) = varDouble) and (D = 3.5),
+    'Double and Integer to BigDecimal parameters; late binding: a BigDecimal a Double holds exactly is a Double');
+  Check(VarType(Vals.huge) = varDouble, 'a BigDecimal over 96 bits -> Double');
+  Check(Vals.half(Currency(3)) = 1.5, 'Currency to a double parameter');
+
+  D := Vals.bytes(4);
+  Check((VarType(D) = varArray or varByte) and (D[3] = 150), 'byte[] -> Byte() array (bytes 0..255)');
+  Check(Vals.sum(D) = 300, 'Byte() array -> byte[]');
+
+  T := Vals.table;
+  Check((VarArrayDimCount(T) = 2) and (VarArrayHighBound(T, 1) = 1) and (T[1, 0] = 'c'),
+    'String[][] -> 2-dimensional array');
+  Check(Vals.join(T) = 'a,b;c,d', '2-dimensional array -> String[][]');
+  D := VarArrayCreate([1, 2, 1, 2], varVariant);   { 1-based, as Excel's Range.Value }
+  D[1, 1] := 1.5; D[1, 2] := 2; D[2, 1] := 3; D[2, 2] := 4;
+  Check(Vals.total(D) = 10.5, '2-dimensional 1-based array -> double[][]');
+  D := Vals.jagged;
+  R := D[1];
+  Check((VarArrayDimCount(D) = 1) and (R[1] = 3), 'a jagged int[][] stays an array of arrays');
 end;
 
 var
@@ -312,6 +360,8 @@ begin
       'no matching overload');
     Check(RaisesOle('unknown class', procedure begin JVM.New('no.such.Class') end,
       'ClassNotFoundException'), 'unknown class');
+
+    TestValueTypes(JVM);
 
     WriteLn('Callbacks');
     Script := TScriptObject.Create;

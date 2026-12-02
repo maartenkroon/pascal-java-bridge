@@ -98,6 +98,14 @@ public static class PjbEarly {
         check((string)l[1] == "b" && l.Count == 2, "list[index], Count");
         l[1] = "c";
         check((string)l.@get(1) == "c", "list[index] = v (set)");
+        // value types: DateTime, decimal, byte[], object[,]
+        IJValuesClass vl = e.values;   // "values": Map.values() claimed the spelling first
+        check((DateTime)vl.nextDay(new DateTime(2024, 2, 28)) == new DateTime(2024, 2, 29), "DateTime -> LocalDate -> DateTime");
+        check((decimal)vl.add(1.25m, 2m) == 3.25m && (decimal)vl.big() == 12345678901234567890.123456789m, "decimal <-> BigDecimal, exact");
+        var bs = (byte[])vl.bytes(4);
+        check(bs.Length == 4 && bs[3] == 150 && vl.sum(bs) == 300, "byte[] both ways");
+        var tb = (object[,])vl.table();
+        check(tb.GetLength(0) == 2 && (string)tb[1, 0] == "c" && vl.join(tb) == "a,b;c,d", "object[,] both ways");
         try { t.fail("boom"); check(false, "exception"); }
         catch (System.Runtime.InteropServices.COMException ex) { check(ex.Message.Contains("boom"), "Java exception -> COMException"); }
 

@@ -9,11 +9,20 @@ import java.lang.reflect.Executable;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.math.BigDecimal;
+import java.math.BigInteger;
+import java.math.RoundingMode;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.Date;
 import java.util.Deque;
 import java.util.Enumeration;
 import java.util.HashSet;
@@ -48,7 +57,11 @@ public final class DynamicInvoker {
 
     /** Type codes returned by {@link #typeCode}. */
     public static final int T_NULL = 0, T_BOOLEAN = 1, T_BYTE = 2, T_SHORT = 3, T_INT = 4, T_LONG = 5,
-            T_FLOAT = 6, T_DOUBLE = 7, T_CHAR = 8, T_STRING = 9, T_ARRAY = 10, T_OBJECT = 11;
+            T_FLOAT = 6, T_DOUBLE = 7, T_CHAR = 8, T_STRING = 9, T_ARRAY = 10, T_OBJECT = 11,
+            T_DATE = 12, T_DECIMAL = 13, T_BYTES = 14;
+
+    /** Day 0 of COM's Date (OLE Automation date). */
+    private static final LocalDate OLE_EPOCH = LocalDate.of(1899, 12, 30);
 
     /** Member ids: one per distinct (case-sensitive) name; 0 is never used (COM's DISPID_VALUE). */
     private static final Map<String, Integer> IDS = new ConcurrentHashMap<>();
@@ -193,8 +206,89 @@ public final class DynamicInvoker {
         if (v instanceof Double) return T_DOUBLE;
         if (v instanceof Character) return T_CHAR;
         if (v instanceof String) return T_STRING;
+        if (v instanceof byte[]) return T_BYTES;
         if (v.getClass().isArray()) return T_ARRAY;
+        if (v instanceof LocalDateTime || v instanceof LocalDate || v instanceof Date || v instanceof Instant)
+            return T_DATE;
+        if (v instanceof BigDecimal || v instanceof BigInteger) return T_DECIMAL;
         return T_OBJECT;
+    }
+
+    // ------------------------------------------------------------------ COM value types
+
+    /**
+     * COM's Date: days since 1899-12-30, the time of day as the fraction. Before that day the
+     * fraction still counts forward from midnight, away from zero (-1.25 is 1899-12-29 06:00).
+     * A java.util.Date or Instant is shown in the default time zone, as COM dates have none.
+     */
+    public static double oleDate(Object v) {
+        LocalDateTime t;
+        if (v instanceof LocalDateTime l) t = l;
+        else if (v instanceof LocalDate d) t = d.atStartOfDay();
+        else if (v instanceof Date d) t = LocalDateTime.ofInstant(Instant.ofEpochMilli(d.getTime()), ZoneId.systemDefault());
+        else if (v instanceof Instant i) t = LocalDateTime.ofInstant(i, ZoneId.systemDefault());
+        else throw new IllegalArgumentException(typeName(v) + " is not a date");
+        long days = ChronoUnit.DAYS.between(OLE_EPOCH, t.toLocalDate());
+        double frac = t.toLocalTime().toNanoOfDay() / 86_400e9;
+        return days >= 0 ? days + frac : days - frac;
+    }
+
+    /** A COM Date as a LocalDateTime, to the millisecond. */
+    public static LocalDateTime fromOleDate(double d) {
+        long days = (long) d;
+        long millis = Math.round(Math.abs(d - days) * 86_400_000d);
+        if (millis >= 86_400_000L) millis = 86_399_999L;
+        return OLE_EPOCH.plusDays(days).atStartOfDay().plusNanos(millis * 1_000_000L);
+    }
+
+    /**
+     * COM's Decimal of a BigDecimal or BigInteger: {low 64 bits, high 32 bits, scale, 1 if
+     * negative}, rounded to at most 28 decimals; null if it needs more than 96 bits.
+     */
+    public static long[] decimalParts(Object v) {
+        BigDecimal b = v instanceof BigInteger i ? new BigDecimal(i) : (BigDecimal) v;
+        if (b.scale() < 0) b = b.setScale(0);
+        if (b.scale() > 28) b = b.setScale(28, RoundingMode.HALF_EVEN);
+        while (b.unscaledValue().abs().bitLength() > 96 && b.scale() > 0)
+            b = b.setScale(b.scale() - 1, RoundingMode.HALF_EVEN);
+        BigInteger u = b.unscaledValue().abs();
+        if (u.bitLength() > 96) return null;
+        return new long[] {u.longValue(), u.shiftRight(64).longValue(), b.scale(), b.signum() < 0 ? 1 : 0};
+    }
+
+    /**
+     * True if a double holds this BigDecimal or BigInteger exactly, as its shortest decimal form
+     * (3.25, 0.1, 42): late binding then returns a Double, which VBScript and JScript (no Decimal
+     * type) can use.
+     */
+    public static boolean exactAsDouble(Object v) {
+        BigDecimal b = v instanceof BigInteger i ? new BigDecimal(i) : (BigDecimal) v;
+        double d = b.doubleValue();
+        return !Double.isInfinite(d) && BigDecimal.valueOf(d).compareTo(b) == 0;
+    }
+
+    /** A COM Decimal (96-bit magnitude, scale, sign) as a BigDecimal. */
+    public static BigDecimal fromDecimal(long lo, long hi, int scale, boolean negative) {
+        BigInteger u = BigInteger.valueOf(hi & 0xFFFFFFFFL).shiftLeft(64)
+                .or(new BigInteger(Long.toUnsignedString(lo)));
+        return new BigDecimal(negative ? u.negate() : u, scale);
+    }
+
+    /** A COM Currency (an integer of 1/10000 units) as a BigDecimal, without trailing zeros. */
+    public static BigDecimal fromCurrency(long cy) {
+        BigDecimal r = BigDecimal.valueOf(cy, 4).stripTrailingZeros();
+        return r.scale() < 0 ? r.setScale(0) : r;
+    }
+
+    /**
+     * {@code value} as an instance of {@code cls} (a declared parameter type of the early binding),
+     * with the conversions that choosing an overload allows; IllegalArgumentException if it can't.
+     */
+    public static Object convertTo(Object value, Class<?> cls) {
+        if (value == null) return null;
+        if (cost(value, cls) < 0)
+            throw new IllegalArgumentException("cannot convert " + typeName(value) + " to " + cls.getTypeName());
+        return convert(value, cls);
     }
 
     public static long longValue(Object v) {
@@ -594,6 +688,10 @@ public final class DynamicInvoker {
             return c < 0 ? -1 : c + 1;
         }
         if (p == String.class && a instanceof Character) return 2;
+        // a COM Double or integer where a BigDecimal is wanted; a COM Date (LocalDateTime) where
+        // another date type is
+        if (p == BigDecimal.class && a instanceof Number && !(a instanceof BigInteger)) return 2;
+        if (a instanceof LocalDateTime && (p == LocalDate.class || p == Date.class || p == Instant.class)) return 1;
         if (p.isArray() && a instanceof Object[] arr) {
             int max = 0;
             for (Object x : arr) {
@@ -620,6 +718,19 @@ public final class DynamicInvoker {
             if (p == float.class) return 4;
             return -1;
         }
+        if (a instanceof BigDecimal b) {
+            // a COM Decimal or Currency where a Java number is wanted
+            if (p == double.class) return 2;
+            if (p == float.class) return 3;
+            if (p == int.class || p == long.class || p == short.class || p == byte.class) {
+                try {
+                    return fits(b.longValueExact(), p) ? 4 : -1;
+                } catch (ArithmeticException e) {
+                    return -1;
+                }
+            }
+            return -1;
+        }
         if (a instanceof Double || a instanceof Float) {
             double d = ((Number) a).doubleValue();
             if (p == double.class) return a instanceof Double ? 0 : 1;
@@ -640,6 +751,15 @@ public final class DynamicInvoker {
         if (prim == null) {
             if (p.isInstance(a)) return a;
             if (p == String.class) return a.toString();
+            if (p == BigDecimal.class && a instanceof Number n)
+                return a instanceof Double || a instanceof Float ? BigDecimal.valueOf(n.doubleValue())
+                        : BigDecimal.valueOf(n.longValue());
+            if (a instanceof LocalDateTime t) {
+                if (p == LocalDate.class) return t.toLocalDate();
+                Instant i = t.atZone(ZoneId.systemDefault()).toInstant();
+                if (p == Instant.class) return i;
+                if (p == Date.class) return Date.from(i);
+            }
             if (p.isArray() && a instanceof Object[] arr) {
                 Object r = Array.newInstance(p.getComponentType(), arr.length);
                 for (int i = 0; i < arr.length; i++) Array.set(r, i, convert(arr[i], p.getComponentType()));

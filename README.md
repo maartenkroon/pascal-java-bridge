@@ -460,14 +460,28 @@ How calls work:
   widening, then narrowing that fits (an `Integer` for a `short`, a whole `Double` such as an
   Excel cell value for an `int`), a one-character string for a `char`. Varargs work.
 * **Arguments**: integers become `Integer` (or `Long`), `Single`/`Double` become `Float`/`Double`,
-  `Currency`/`Date`/`Decimal` become `Double`, strings become `String`, `Null`/`Empty` becomes
-  `null`, 1- and 2-dimensional variant arrays become `Object[]` (or `Object[][]`) and are
-  converted to the parameter's array type. Java objects (`TJavaDispatch`) pass through. Other
-  COM objects must be wrapped with `Implement`.
+  `Date` becomes a `LocalDateTime` (also accepted where a `LocalDate`, `java.util.Date` or
+  `Instant` is wanted), `Currency` and `Decimal` become an exact `BigDecimal` (also accepted for
+  `double`, and for `int`/`long` when whole), strings become `String`, `Null`/`Empty` becomes
+  `null`, a `Byte()` array becomes a `byte[]` (bytes 128..255 are negative in Java), and other 1-
+  and 2-dimensional variant arrays become `Object[]` (or `Object[][]`, e.g. an Excel range) and
+  are converted to the parameter's array type. A `Double` or integer is also accepted for a
+  `BigDecimal` parameter. Java objects (`TJavaDispatch`) pass through. Other COM objects must be
+  wrapped with `Implement`.
 * **Results**: `null` is `Null`; `boolean` is `Boolean`; `byte`/`short`/`int` are `Integer`;
   `long` is `Integer` when it fits, else `Int64` (VBScript has no `Int64`); `float`/`double`
-  are `Single`/`Double`; `char`/`String` are `BSTR`; arrays are variant arrays; any other object
-  is a new `TJavaDispatch`.
+  are `Single`/`Double`; `char`/`String` are `BSTR`; `LocalDateTime`, `LocalDate`,
+  `java.util.Date` and `Instant` are `Date` (in the default time zone: COM dates have none);
+  `BigDecimal` and `BigInteger` are a `Double` when a Double holds them exactly (3.25, 0.1), else a
+  `Decimal`, exactly (a `Double` beyond its 28 digits). VBScript and JScript have no Decimal type
+  and can't use such a result; early binding always gives a `Decimal`. `byte[]` (VBScript reads a
+  `Byte()` array with `MidB`/`AscB`; it can't index one)
+  is a `Byte()` array; arrays of arrays with rows of equal length (`String[][]`, `double[][]`) are
+  2-dimensional arrays, so `Range.Value = javaTable` works; other arrays are variant arrays; any
+  other object is a new `TJavaDispatch`.
+* **Delphi clients**: with Delphi 11's late binding (`OleVariant` calls), pass a date as a
+  `Variant` (`VarFromDateTime(d)`), not as a `TDateTime` expression. Delphi itself passed such an
+  argument as 0 (seen on a process's first call). VBScript, VBA and C# pass dates themselves.
 * **Collections**: a Java `List`, `Map`, other `Collection` or array also has `Count` and
   `Item(key)`, unless its class has members of those names. A `List` or array is indexed
   (0-based), a `Map` by key, another `Collection` (a `Set`) by position in iteration order, read
@@ -579,7 +593,16 @@ Rules:
   one-character `WideString`; `int` is `Integer`; `long` is `Int64`; `float` is `Single`; `double`
   is `Double`; `String` is `WideString`. A wrapped type `Foo` is `IJFooDisp`. Arrays, `Object` and
   other unwrapped types are `OleVariant`, converted as for late binding, so `map.get("k")` gives
-  the value itself.
+  the value itself, a `LocalDate` result is a `Date`, a `BigDecimal` a `Decimal`, a `String[][]`
+  a 2-dimensional array. A parameter of an unwrapped declared type (`LocalDate`, `BigDecimal`,
+  `String[][]`, `Long` ...) is converted to that type: a `Date` to a `LocalDate`, a `Double` to a
+  `BigDecimal`, a 2-dimensional array to `String[][]`. A value it can't take is a COM error
+  ("cannot convert String to java.time.LocalDate").
+* **`long`, `BigDecimal` and VBScript**: `long` stays `Int64` here, and `BigDecimal` is always a
+  `Decimal`: exact, and one type for VBA (64-bit), C# and Delphi. VBScript and JScript have
+  neither type, so they can't use such results. They can use late binding
+  (`PascalJavaBridge.JVM`), where a `long` that fits is an `Integer` and a `BigDecimal` that a
+  Double holds exactly is a `Double` (decision 4 in the design note).
 * **All interfaces**: an object implements the dual interfaces of every wrapped type its Java
   class is: its superclass chain and its wrapped Java interfaces. So an `IJArrayListDisp` is an
   `IJListDisp` too (C#: `(IJListDisp)list`; Delphi: `Supports`). Each of those interfaces has its

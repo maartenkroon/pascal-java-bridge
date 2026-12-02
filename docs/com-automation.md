@@ -410,6 +410,42 @@ VBA.
 Each mapping is a change in `JavaToVariant` / `JavaFromVariant` (late binding) and in
 `ctype` / `argIn` / `assignOut` (early binding), tested in Delphi and from VBA.
 
+**Done (2026-12-02).** The conversions live once, in `DynamicInvoker`, and both bindings use
+them:
+- **Date:** `oleDate` / `fromOleDate`, days since 1899-12-30 with COM's negative-date rule. A
+  Date arrives as `LocalDateTime`, and `cost` / `convert` accept it for `LocalDate`,
+  `java.util.Date` and `Instant`. All four go out as Date, in the default time zone.
+- **Decimal:** `decimalParts` / `fromDecimal` / `fromCurrency`. Decimal and Currency arrive as an
+  exact `BigDecimal`; until now they became a `Double`. A `BigDecimal` is accepted where a `double`
+  is wanted, and where an `int` or `long` is if it is whole. `BigDecimal` and `BigInteger` go out
+  as `VT_DECIMAL`, written into the VARIANT in Pascal, or as Double beyond 96 bits. A
+  `Double`/integer is accepted for a `BigDecimal` parameter.
+- **Bytes:** `byte[]` goes out as a `Byte()` array, and a `Byte()` array comes in as `byte[]`.
+- **2-D:** rows of equal length go out as a 2-D array (`JavaComRowsTo2D`, also in
+  `JrObjectArrayToVar`); jagged arrays stay nested.
+- **Early binding:** parameters of declared types that aren't wrapped go through
+  `JavaComFromVariantAs(v, 'java.time.LocalDate')`, and arrays of objects through
+  `JavaComVarToObjectArray(v, '[[Ljava.lang.String;')`. That's `DynamicInvoker.convertTo`, with a
+  clear error. Before, an `OleVariant` was handed to JNI unchecked.
+- **`long` for VBScript:** unchanged (decision 4).
+
+Tested with `demo.Values` from Delphi (late and early, both layouts), VBScript (late and early),
+C# (`DateTime`, `decimal`, `byte[]`, `object[,]`) and VBA.
+
+Found on the way: VBScript and JScript have no Decimal type, nor `CDec`. They can't even hold a
+`VT_DECIMAL` result ("Automation type not supported"), so before this change they got a usable
+Java object, and now they wouldn't. Late binding (the script clients' server) therefore returns
+a `BigDecimal` as a Double when a Double holds it exactly (`exactAsDouble`: 3.25, 0.1), and only
+longer values as Decimal, as it does with `long` and I4. Early binding (typed clients) always
+gets a Decimal. In Pascal that is `ToVariant(Obj, Late)`: `JavaToVariant` is the exact one, and
+`LateToVariant` is used for `TJavaDispatch` results, `Item`, its enumerator and late-bound
+callback arguments.
+
+Also found: Delphi 11's own late-bound call (`OleVariant`) passed a `TDateTime`
+expression argument as 0 on a process's first call. It is not the server: the VARIANT arrived
+with date 0, and a `VarFromDateTime(...)` argument arrived right. The tests pass dates as
+Variants, and the README tells Delphi clients to do the same.
+
 ### 3d. Out-of-process server (decision 1, revisited)
 
 The in-process DLL was decision 1, and it stays the default. It has three hard limits that only an
@@ -482,7 +518,8 @@ whenever the files are touched anyway.
 4. **`long` for VBScript (3c).** Keep `Int64` (exact; VBA 64-bit, C#, Delphi), or send `long`
    results as `VARIANT` (I4 when it fits, else R8 or Decimal), which VBScript can use but which
    loses the type for early-bound clients. Recommendation: keep `Int64` in early binding (VBScript
-   uses late binding, where `long` already becomes I4 when it fits).
+   uses late binding, where `long` already becomes I4 when it fits). Applied with 3c (the
+   recommendation; not asked for otherwise).
 5. **Configuration file format (3a).** `.ini` (no parser needed, VBA users know it) or `.json`.
    Recommendation: `.ini`.
 

@@ -891,11 +891,20 @@ begin
   for I := 0 to High(A) do Result[I] := A[I];
 end;
 
+{ a Byte() array: binary data, so the bytes 0..255 (Java's negative bytes are 128..255) }
 function JrByteArrayToVar(const A: TJavaByteArray): OleVariant;
-var I: Integer;
+var P: Pointer;
 begin
-  Result := NewVarArray(Length(A));
-  for I := 0 to High(A) do Result[I] := Integer(A[I]);
+  Result := VarArrayCreate([0, High(A)], varByte);
+  if Length(A) > 0 then
+  begin
+    P := VarArrayLock(Result);
+    try
+      Move(A[0], P^, Length(A));
+    finally
+      VarArrayUnlock(Result);
+    end;
+  end;
 end;
 
 function JrCharArrayToVar(const A: TJavaCharArray): OleVariant;
@@ -947,11 +956,14 @@ begin
   for I := 0 to High(A) do Result[I] := WideString(A[I]);
 end;
 
+{ elements as for late binding; rows of equal length (String[][], int[][]) give a
+  2-dimensional array }
 function JrObjectArrayToVar(const A: TJavaObjectArray): OleVariant;
 var I: Integer;
 begin
   Result := NewVarArray(Length(A));
   for I := 0 to High(A) do Result[I] := JavaToVariant(A[I]);
+  Result := JavaComRowsTo2D(Result);
 end;
 
 { ---------------------------------------------------------------------------
